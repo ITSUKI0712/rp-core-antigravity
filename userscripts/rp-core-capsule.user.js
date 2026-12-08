@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RP 中控胶囊
 // @namespace    rp-studio-rp-core-capsule
-// @version      0.2.3
-// @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏快速切换模块、角色卡分支与预设。
+// @version      0.3.0
+// @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏快速切换模块、角色卡分支、预设与重 Roll 翻页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
@@ -31,6 +31,7 @@
   const KEY_ACTIVE_TAB = 'rp_core_capsule_active_tab_v1';
   const KEY_SWITCH_SCOPE = 'rp_core_capsule_switch_scope_v1';
   const KEY_THEME_PREF = 'rp_core_capsule_theme_pref_v1';
+  const KEY_SWIPE_FOLD = 'rp_core_capsule_swipe_fold_v1';
 
   const MODULE_SWITCH_GROUP = [
     {
@@ -309,6 +310,11 @@
     presetDetailCache: {},
     styleQuery: '',
     lastIgsSyncResult: null,
+    swipeFoldEnabled: loadStored(KEY_SWIPE_FOLD, true) !== false,
+    rerollPanelOpen: false,
+    rerollDirection: '',
+    rerollRollbackDb: true,
+    rerollBusy: false,
   };
 
   if (!TABS.some((t) => t.id === state.activeTab)) state.activeTab = 'switches';
@@ -332,6 +338,7 @@
   let themePopoverEl = null;
   let tabBarEl = null;
   let bodyEl = null;
+  let rerollCardEl = null;
   let footerEl = null;
   let disconnectBannerEl = null;
   let fileInputEl = null;
@@ -512,6 +519,26 @@
     const peripherals = isPlainObject(r.peripherals) ? r.peripherals : {};
     const extensions = isPlainObject(r.extensions) ? r.extensions : {};
 
+    const rawReroll = isPlainObject(r.rerollState) ? r.rerollState : {};
+    const rerollVersions = Array.isArray(rawReroll.versions)
+      ? rawReroll.versions.map((v, idx) => ({
+          index: idx,
+          text: String(v?.text || ''),
+          note: String(v?.note || ''),
+          createdAt: String(v?.createdAt || ''),
+        }))
+      : [];
+    const rerollActiveIndex = rerollVersions.length > 0
+      ? Math.max(0, Math.min(rerollVersions.length - 1, Number(rawReroll.activeIndex) || 0))
+      : 0;
+    const rerollState = {
+      turnId: String(rawReroll.turnId || ''),
+      activeIndex: rerollActiveIndex,
+      versions: rerollVersions,
+      hasDbSnapshot: Boolean(rawReroll.hasDbSnapshot),
+      latestDbSnapshotId: String(rawReroll.latestDbSnapshotId || ''),
+    };
+
     return {
       activeCardId,
       activeCard,
@@ -540,6 +567,7 @@
       igsAssets,
       peripherals,
       extensions,
+      rerollState,
       canSendChat: state.bridgeCaps?.message !== false,
     };
   }
@@ -574,7 +602,7 @@
       order: 35,
       online: Boolean(state.bridgeWin),
       badge: getCurrentBadge(),
-      icon: '🎛️',
+      icon: '',
     };
     try {
       if (state.qrDockWin && state.qrDockWin !== window) {
@@ -933,6 +961,7 @@
     if (themeDotEl) {
       themeDotEl.style.background = (p && p.accent) || t.accent;
     }
+    syncAllSwipeThemeStyles();
   }
 
   function resolveAndApplyActiveTheme() {
@@ -1280,15 +1309,18 @@
         border: 1px solid var(--border);
         background: var(--bg-card);
         color: var(--fg-secondary);
-        width: 34px;
+        min-width: 34px;
         height: 34px;
+        padding: 0 10px;
         border-radius: 10px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
-        font-size: 15px;
+        font-size: 12px;
+        font-weight: 600;
         line-height: 1;
+        white-space: nowrap;
         transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
       }
 
@@ -1317,6 +1349,10 @@
         border-radius: 10px;
         font-size: 13px;
         font-weight: 600;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         cursor: pointer;
         transition: all 0.15s ease;
         white-space: nowrap;
@@ -1466,6 +1502,10 @@
         border-radius: 9px;
         font-size: 12.5px;
         font-weight: 600;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         cursor: pointer;
         transition: all 0.15s ease;
       }
@@ -1609,6 +1649,7 @@
         border-radius: 11px;
         font-size: 13px;
         font-weight: 600;
+        line-height: 1;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
@@ -2010,9 +2051,223 @@
       }
 
       .rp-theme-check {
-        font-size: 12px;
-        color: var(--accent);
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent);
         flex-shrink: 0;
+      }
+
+      /* In-Drawer Reroll Hand-Journal Card */
+      .rp-reroll-panel {
+        flex-shrink: 0;
+        max-height: 54%;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 12px 14px;
+        background: var(--bg-soft);
+        border-top: 1px solid var(--border-strong);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .rp-reroll-panel::-webkit-scrollbar {
+        width: 5px;
+      }
+
+      .rp-reroll-panel::-webkit-scrollbar-thumb {
+        background: var(--border-strong);
+        border-radius: 999px;
+      }
+
+      .rp-reroll-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .rp-reroll-title {
+        font-size: 13.5px;
+        font-weight: 700;
+        color: var(--fg-strong);
+      }
+
+      .rp-reroll-textarea {
+        width: 100%;
+        min-height: 62px;
+        max-height: 120px;
+        resize: vertical;
+        padding: 9px 11px;
+        border-radius: 11px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-card);
+        color: var(--fg-strong);
+        font-family: inherit;
+        font-size: 12.5px;
+        line-height: 1.5;
+        outline: none;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+
+      .rp-reroll-textarea:focus {
+        border-color: var(--accent);
+        background: var(--bg-page);
+      }
+
+      .rp-reroll-textarea::placeholder {
+        color: var(--fg-muted);
+      }
+
+      .rp-reroll-check-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .rp-reroll-check-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--fg-primary);
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .rp-reroll-check-row.is-disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .rp-reroll-check-row input[type="checkbox"] {
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        accent-color: var(--accent);
+        cursor: inherit;
+      }
+
+      .rp-reroll-hint {
+        font-size: 11px;
+        color: var(--fg-secondary);
+        padding-left: 23px;
+      }
+
+      .rp-reroll-btn-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .rp-reroll-btn-row .rp-btn {
+        min-height: 36px;
+        padding: 0 10px;
+        font-size: 12.5px;
+      }
+
+      .rp-swipe-history {
+        padding: 10px 11px;
+        border-radius: 12px;
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .rp-swipe-history-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .rp-swipe-history-title {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--fg-strong);
+      }
+
+      .rp-swipe-pager {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .rp-swipe-nav-btn {
+        appearance: none;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        border-radius: 8px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-soft);
+        color: var(--fg-primary);
+        font-size: 11px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .rp-swipe-nav-btn:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--fg-strong);
+      }
+
+      .rp-swipe-nav-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      .rp-swipe-counter {
+        min-width: 44px;
+        text-align: center;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--fg-strong);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .rp-swipe-note {
+        font-size: 11px;
+        color: var(--accent-hover);
+        background: var(--accent-soft);
+        padding: 3px 8px;
+        border-radius: 8px;
+        line-height: 1.4;
+      }
+
+      .rp-swipe-preview {
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--fg-secondary);
+        background: var(--bg-page);
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        padding: 8px 9px;
+        max-height: 82px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .rp-swipe-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .rp-swipe-actions .rp-btn {
+        min-height: 32px;
+        padding: 0 11px;
+        font-size: 12px;
       }
 
       /* Global Persistent Launch Footer */
@@ -2021,7 +2276,7 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 10px;
+        gap: 8px;
         padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
         background: var(--bg-card);
         border-top: 1px solid var(--border);
@@ -2052,12 +2307,40 @@
         text-overflow: ellipsis;
       }
 
+      .rp-footer-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        flex-shrink: 0;
+      }
+
+      .rp-reroll-trigger-btn {
+        flex-shrink: 0;
+        min-height: 36px;
+        padding: 0 12px;
+        border-radius: 11px;
+        font-size: 12.5px;
+      }
+
       .rp-launch-btn {
         flex-shrink: 0;
         min-height: 36px;
         padding: 0 14px;
         border-radius: 11px;
         font-size: 12.5px;
+      }
+
+      @media (max-width: 420px) {
+        .rp-reroll-btn-row {
+          grid-template-columns: 1fr;
+        }
+        .rp-footer {
+          flex-wrap: wrap;
+        }
+        .rp-footer-actions {
+          width: 100%;
+          justify-content: flex-end;
+        }
       }
     `;
   }
@@ -2210,7 +2493,7 @@
           class: 'rp-icon-btn',
           title: '刷新',
           'aria-label': '刷新',
-          text: '↻',
+          text: '刷新',
           onclick: () => {
             if (state.themePref === 'auto' && !state.themeFromLiveSync) {
               requestOatCreamTheme();
@@ -2228,7 +2511,7 @@
           class: 'rp-icon-btn',
           title: '关闭',
           'aria-label': '关闭',
-          text: '✕',
+          text: '关闭',
           onclick: closeOverlay,
         }),
       ]),
@@ -2255,6 +2538,7 @@
     ]);
 
     bodyEl = createEl('div', { class: 'rp-body' });
+    rerollCardEl = createEl('div', { class: 'rp-reroll-panel is-hidden' });
     footerEl = createEl('div', { class: 'rp-footer' });
 
     drawerEl = createEl('div', {
@@ -2274,6 +2558,7 @@
       toastEl,
       disconnectBannerEl,
       bodyEl,
+      rerollCardEl,
       footerEl,
       fileInputEl,
     ]);
@@ -2341,7 +2626,7 @@
           swatchEl,
           createEl('span', { text: item.label }),
         ]),
-        selected ? createEl('span', { class: 'rp-theme-check', text: '✓' }) : null,
+        selected ? createEl('span', { class: 'rp-theme-check', 'aria-hidden': 'true' }) : null,
       ]));
     }
   }
@@ -2366,6 +2651,18 @@
       createEl('div', { class: 'rp-footer-note', text: '粘贴到目标对话即可开始' }),
     ];
 
+    const rerollBtn = createEl('button', {
+      type: 'button',
+      class: `rp-btn rp-btn-soft rp-reroll-trigger-btn${state.rerollPanelOpen ? ' is-active' : ''}`,
+      text: '重 Roll',
+      'aria-expanded': state.rerollPanelOpen ? 'true' : 'false',
+      onclick: () => {
+        state.rerollPanelOpen = !state.rerollPanelOpen;
+        renderRerollCard();
+        renderFooter();
+      },
+    });
+
     const launchBtn = createEl('button', {
       type: 'button',
       class: 'rp-btn rp-btn-primary rp-launch-btn',
@@ -2378,13 +2675,169 @@
     });
 
     footerEl.appendChild(createEl('div', { class: 'rp-footer-info' }, infoChildren));
-    footerEl.appendChild(launchBtn);
+    footerEl.appendChild(createEl('div', { class: 'rp-footer-actions' }, [rerollBtn, launchBtn]));
+  }
+
+  function renderRerollCard() {
+    if (!rerollCardEl) return;
+    if (!state.rerollPanelOpen) {
+      rerollCardEl.classList.add('is-hidden');
+      clearNode(rerollCardEl);
+      return;
+    }
+
+    rerollCardEl.classList.remove('is-hidden');
+    clearNode(rerollCardEl);
+
+    const online = Boolean(state.bridgeWin);
+    const norm = normalizeState(state.latestState);
+    const rs = norm.rerollState;
+    const hasSnap = Boolean(rs.hasDbSnapshot);
+    const checked = hasSnap && state.rerollRollbackDb;
+    const versions = rs.versions;
+    const activeIdx = rs.activeIndex;
+    const curVer = versions[activeIdx] || null;
+
+    const headEl = createEl('div', { class: 'rp-reroll-head' }, [
+      createEl('span', { class: 'rp-reroll-title', text: '重 Roll 上一轮' }),
+      createEl('button', {
+        type: 'button',
+        class: 'rp-btn rp-btn-soft rp-btn-sm',
+        text: '收起',
+        onclick: () => {
+          state.rerollPanelOpen = false;
+          renderRerollCard();
+          renderFooter();
+        },
+      }),
+    ]);
+
+    const dirInput = createEl('textarea', {
+      class: 'rp-reroll-textarea',
+      placeholder: '可选：输入微调方向（如语气更克制、换个切入点）',
+      oninput: (e) => {
+        state.rerollDirection = e.target.value;
+      },
+    });
+    dirInput.value = state.rerollDirection;
+
+    const checkInput = createEl('input', {
+      type: 'checkbox',
+      disabled: !hasSnap || state.rerollBusy,
+      onchange: (e) => {
+        state.rerollRollbackDb = Boolean(e.target.checked);
+      },
+    });
+    checkInput.checked = checked;
+
+    const checkWrap = createEl('div', { class: 'rp-reroll-check-wrap' }, [
+      createEl('label', {
+        class: `rp-reroll-check-row${hasSnap ? '' : ' is-disabled'}`,
+      }, [
+        checkInput,
+        createEl('span', { text: '同时回滚奶龙数据库上一轮快照' }),
+      ]),
+      !hasSnap
+        ? createEl('div', {
+            class: 'rp-reroll-hint',
+            text: online ? '当前分支暂无可回滚快照' : '连接侧边栏后可检测并回滚数据库快照',
+          })
+        : null,
+    ]);
+
+    const fillAndCopyBtn = createEl('button', {
+      type: 'button',
+      class: 'rp-btn rp-btn-primary',
+      disabled: state.rerollBusy,
+      text: state.rerollBusy ? '处理中...' : '填入输入框并复制',
+      onclick: () => {
+        executeReroll({
+          fillComposer: true,
+          direction: state.rerollDirection,
+          rollbackDb: hasSnap && state.rerollRollbackDb,
+          closePanelOnSuccess: true,
+        });
+      },
+    });
+
+    const copyOnlyBtn = createEl('button', {
+      type: 'button',
+      class: 'rp-btn rp-btn-soft',
+      disabled: state.rerollBusy,
+      text: '仅复制重 Roll 指令',
+      onclick: () => {
+        executeReroll({
+          fillComposer: false,
+          direction: state.rerollDirection,
+          rollbackDb: hasSnap && state.rerollRollbackDb,
+          closePanelOnSuccess: true,
+        });
+      },
+    });
+
+    rerollCardEl.appendChild(headEl);
+    rerollCardEl.appendChild(dirInput);
+    rerollCardEl.appendChild(checkWrap);
+    rerollCardEl.appendChild(createEl('div', { class: 'rp-reroll-btn-row' }, [fillAndCopyBtn, copyOnlyBtn]));
+
+    if (versions.length > 0 && curVer) {
+      const previewText = curVer.text.length > 160 ? `${curVer.text.slice(0, 160)}...` : (curVer.text || '（该版本暂无正文摘要）');
+      const prevBtn = createEl('button', {
+        type: 'button',
+        class: 'rp-swipe-nav-btn',
+        text: '◀',
+        title: '上一版',
+        'aria-label': '上一版',
+        disabled: state.rerollBusy || !online || activeIdx <= 0,
+        onclick: () => handleSelectSwipe(activeIdx - 1, false),
+      });
+      const nextBtn = createEl('button', {
+        type: 'button',
+        class: 'rp-swipe-nav-btn',
+        text: '▶',
+        title: '下一版',
+        'aria-label': '下一版',
+        disabled: state.rerollBusy || !online || activeIdx >= versions.length - 1,
+        onclick: () => handleSelectSwipe(activeIdx + 1, false),
+      });
+
+      const historyBox = createEl('div', { class: 'rp-swipe-history' }, [
+        createEl('div', { class: 'rp-swipe-history-head' }, [
+          createEl('span', { class: 'rp-swipe-history-title', text: '版本记录' }),
+          createEl('div', { class: 'rp-swipe-pager' }, [
+            prevBtn,
+            createEl('span', { class: 'rp-swipe-counter', text: `${activeIdx + 1} / ${versions.length}` }),
+            nextBtn,
+          ]),
+        ]),
+        curVer.note ? createEl('div', { class: 'rp-swipe-note', text: curVer.note }) : null,
+        createEl('div', { class: 'rp-swipe-preview', text: previewText }),
+        createEl('div', { class: 'rp-swipe-actions' }, [
+          createEl('button', {
+            type: 'button',
+            class: 'rp-btn rp-btn-soft',
+            text: '复制恢复此版指令',
+            disabled: state.rerollBusy || !online,
+            onclick: () => handleSelectSwipe(activeIdx, true),
+          }),
+          createEl('button', {
+            type: 'button',
+            class: 'rp-btn rp-btn-soft',
+            text: '清空记录',
+            disabled: state.rerollBusy || !online,
+            onclick: () => handleClearSwipes(),
+          }),
+        ]),
+      ]);
+      rerollCardEl.appendChild(historyBox);
+    }
   }
 
   function renderAll() {
     updateConnectionIndicators();
     renderTabs();
     renderBody();
+    renderRerollCard();
     renderFooter();
   }
 
@@ -2591,7 +3044,42 @@
     ]));
 
     container.appendChild(renderSwitchGroupCard('扩展模块', MODULE_SWITCH_GROUP, norm, online));
-    container.appendChild(renderSwitchGroupCard('写作选项', WRITING_SWITCH_GROUP, norm, online));
+    const writingCard = renderSwitchGroupCard('写作选项', WRITING_SWITCH_GROUP, norm, online);
+    const writingListEl = writingCard.querySelector('.rp-switch-list');
+    if (writingListEl) {
+      const localToggle = createEl('div', {
+        class: `rp-toggle${state.swipeFoldEnabled ? ' is-on' : ''}`,
+        'aria-hidden': 'true',
+      });
+      writingListEl.appendChild(createEl('div', {
+        class: 'rp-switch-row',
+        role: 'switch',
+        tabindex: '0',
+        'aria-checked': state.swipeFoldEnabled ? 'true' : 'false',
+        onclick: () => {
+          state.swipeFoldEnabled = !state.swipeFoldEnabled;
+          saveStored(KEY_SWIPE_FOLD, state.swipeFoldEnabled);
+          if (!state.swipeFoldEnabled) {
+            disableSwipeOverlayAndRestore();
+            showToast('已关闭废稿折叠，所有对话气泡已恢复显示', 'ok');
+          } else {
+            enableSwipeOverlay();
+            showToast('已开启重 Roll 废稿折叠与翻页', 'ok');
+          }
+          renderBody();
+        },
+      }, [
+        createEl('div', { class: 'rp-switch-info' }, [
+          createEl('div', { class: 'rp-switch-title-line' }, [
+            createEl('span', { class: 'rp-switch-name', text: '折叠重 Roll 废稿并显示翻页' }),
+            createEl('span', { class: 'rp-tag', text: '本地' }),
+          ]),
+          createEl('div', { class: 'rp-switch-desc', text: '网页端自动隐藏旧废稿气泡并支持翻页切换' }),
+        ]),
+        localToggle,
+      ]));
+    }
+    container.appendChild(writingCard);
   }
 
   // ==================== Tab 2: 角色卡 ====================
@@ -3379,6 +3867,1176 @@
     ]));
   }
 
+  // ==================== Reroll & Web Swipe Engine ====================
+
+  const SWIPE_STYLE_ID = 'rp-core-swipe-style';
+  const SWIPE_HIDDEN_ATTR = 'data-rp-swipe-hidden';
+  const SWIPE_UI_ATTR = 'data-rp-swipe-ui';
+  const REROLL_USER_MARKER_RE = /【重\s*Roll】/i;
+
+  const swipeSession = {
+    href: String(window.location.href || ''),
+    doc: null,
+    tracking: false,
+    aiBubbles: [],
+    foldedUserBubbles: [],
+    activeIndex: 0,
+    barEl: null,
+    popoverOpen: false,
+    quickDirection: '',
+    quickRollbackDb: true,
+    observer: null,
+    observerDoc: null,
+    scanTimer: null,
+    styledDocs: new Set(),
+  };
+
+  function getActiveThemePalette() {
+    const base = OAT_THEMES[state.activeThemeId] || OAT_THEMES.sage;
+    const p = state.themePref === 'auto' && isPlainObject(state.followedThemePayload?.palette)
+      ? state.followedThemePayload.palette
+      : null;
+    return {
+      bgPage: (p && p.bgPage) || base.bgPage,
+      bgCard: (p && (p.bgElevated || p.bgCard)) || base.bgCard,
+      bgSoft: (p && p.bgSubtle) || base.bgSoft,
+      bgHover: (p && p.bgHover) || base.bgHover,
+      border: (p && p.borderSubtle) || base.border,
+      borderStrong: (p && p.borderMain) || base.borderStrong,
+      fgPrimary: (p && p.fgPrimary) || base.fgPrimary,
+      fgStrong: base.fgStrong,
+      fgSecondary: (p && p.fgSecondary) || base.fgSecondary,
+      fgMuted: (p && p.fgMuted) || base.fgMuted,
+      accent: (p && p.accent) || base.accent,
+      accentHover: base.accentHover,
+      accentFg: (p && p.accentFg) || base.accentFg,
+      accentSoft: (p && p.accentBg) || base.accentSoft,
+      shadowFloat: base.shadowFloat,
+    };
+  }
+
+  function buildSwipeDocCss() {
+    const t = getActiveThemePalette();
+    return `
+      [${SWIPE_HIDDEN_ATTR}="1"] {
+        display: none !important;
+      }
+      .rp-swipe-bar {
+        margin: 8px 0 6px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+        font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+        color: ${t.fgPrimary};
+        box-sizing: border-box;
+      }
+      .rp-swipe-bar *, .rp-swipe-bar *::before, .rp-swipe-bar *::after {
+        box-sizing: border-box;
+      }
+      .rp-swipe-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 6px;
+        border-radius: 999px;
+        background: ${t.bgCard};
+        border: 1px solid ${t.borderStrong};
+        box-shadow: 0 2px 8px rgba(45, 56, 44, 0.08);
+      }
+      .rp-swipe-btn {
+        appearance: none;
+        border: 1px solid transparent;
+        background: transparent;
+        color: ${t.fgPrimary};
+        min-height: 26px;
+        padding: 0 8px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+      .rp-swipe-btn:hover:not(:disabled) {
+        background: ${t.bgHover};
+        color: ${t.fgStrong};
+      }
+      .rp-swipe-btn:disabled {
+        opacity: 0.38;
+        cursor: not-allowed;
+      }
+      .rp-swipe-btn.is-accent {
+        background: ${t.accentSoft};
+        color: ${t.accentHover};
+        border-color: ${t.border};
+      }
+      .rp-swipe-btn.is-accent:hover:not(:disabled) {
+        background: ${t.accent};
+        color: ${t.accentFg};
+        border-color: ${t.accent};
+      }
+      .rp-swipe-count {
+        min-width: 38px;
+        text-align: center;
+        font-size: 12px;
+        font-weight: 600;
+        color: ${t.fgStrong};
+        font-variant-numeric: tabular-nums;
+        user-select: none;
+      }
+      .rp-swipe-sep {
+        width: 1px;
+        height: 14px;
+        background: ${t.borderStrong};
+        margin: 0 2px;
+      }
+      .rp-swipe-quick-pop {
+        width: min(340px, 92vw);
+        padding: 10px 12px;
+        border-radius: 13px;
+        background: ${t.bgCard};
+        border: 1px solid ${t.borderStrong};
+        box-shadow: ${t.shadowFloat};
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .rp-swipe-quick-input {
+        width: 100%;
+        min-height: 34px;
+        padding: 6px 10px;
+        border-radius: 9px;
+        border: 1px solid ${t.borderStrong};
+        background: ${t.bgSoft};
+        color: ${t.fgStrong};
+        font-family: inherit;
+        font-size: 12px;
+        line-height: 1.4;
+        outline: none;
+      }
+      .rp-swipe-quick-input:focus {
+        border-color: ${t.accent};
+        background: ${t.bgPage};
+      }
+      .rp-swipe-quick-input::placeholder {
+        color: ${t.fgMuted};
+      }
+      .rp-swipe-quick-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: ${t.fgSecondary};
+        cursor: pointer;
+        user-select: none;
+      }
+      .rp-swipe-quick-check.is-disabled {
+        opacity: 0.52;
+        cursor: not-allowed;
+      }
+      .rp-swipe-quick-check input {
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        accent-color: ${t.accent};
+      }
+      .rp-swipe-quick-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .rp-swipe-quick-btn {
+        appearance: none;
+        border: 1px solid ${t.borderStrong};
+        background: ${t.bgSoft};
+        color: ${t.fgPrimary};
+        min-height: 30px;
+        padding: 0 10px;
+        border-radius: 9px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .rp-swipe-quick-btn:hover:not(:disabled) {
+        background: ${t.bgHover};
+        color: ${t.fgStrong};
+      }
+      .rp-swipe-quick-btn.is-primary {
+        background: ${t.accent};
+        border-color: ${t.accent};
+        color: ${t.accentFg};
+      }
+      .rp-swipe-quick-btn.is-primary:hover:not(:disabled) {
+        background: ${t.accentHover};
+        border-color: ${t.accentHover};
+      }
+    `;
+  }
+
+  function ensureSwipeStyleInDoc(doc) {
+    if (!doc || !doc.head) return;
+    try {
+      let styleEl = doc.getElementById(SWIPE_STYLE_ID);
+      if (!styleEl) {
+        styleEl = doc.createElement('style');
+        styleEl.id = SWIPE_STYLE_ID;
+        doc.head.appendChild(styleEl);
+      }
+      styleEl.textContent = buildSwipeDocCss();
+      swipeSession.styledDocs.add(doc);
+    } catch {
+      // ignore style injection error
+    }
+  }
+
+  function syncAllSwipeThemeStyles() {
+    for (const doc of Array.from(swipeSession.styledDocs)) {
+      try {
+        if (!doc || !doc.head) {
+          swipeSession.styledDocs.delete(doc);
+          continue;
+        }
+        const styleEl = doc.getElementById(SWIPE_STYLE_ID);
+        if (styleEl) styleEl.textContent = buildSwipeDocCss();
+      } catch {
+        swipeSession.styledDocs.delete(doc);
+      }
+    }
+  }
+
+  function collectAccessibleDocs(rootDoc, depth, out) {
+    if (!rootDoc || depth > 2) return;
+    if (!out.includes(rootDoc)) out.push(rootDoc);
+    let frames = [];
+    try {
+      frames = Array.from(rootDoc.querySelectorAll('iframe'));
+    } catch {
+      frames = [];
+    }
+    for (const frame of frames) {
+      try {
+        const childDoc = frame.contentDocument || (frame.contentWindow && frame.contentWindow.document);
+        if (childDoc && childDoc.body) {
+          collectAccessibleDocs(childDoc, depth + 1, out);
+        }
+      } catch {
+        // cross-origin frame skipped safely
+      }
+    }
+  }
+
+  function isExcludedSwipeElement(el) {
+    if (!el || el.nodeType !== 1) return true;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (
+      tag === 'IFRAME' || tag === 'NAV' || tag === 'ASIDE' || tag === 'HEADER' || tag === 'FOOTER' ||
+      tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'FORM'
+    ) {
+      return true;
+    }
+    if (typeof el.closest === 'function') {
+      if (
+        el.closest('#rp-core-capsule-host') ||
+        el.closest('#shujuku-capsule-host') ||
+        el.closest(`[${SWIPE_UI_ATTR}="1"]`) ||
+        el.closest('nav, aside, header, footer, iframe') ||
+        el.closest('.surface-composer, .surface-composer-card, [id="antigravity.agentSidePanelInputBox"]')
+      ) {
+        return true;
+      }
+    }
+    if (el.getAttribute && el.getAttribute('contenteditable') === 'true') return true;
+    return false;
+  }
+
+  function extractBubbleText(el) {
+    if (!el) return '';
+    try {
+      const raw = String(el.innerText || el.textContent || '');
+      return raw.replace(/\s+/g, ' ').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  function classifyBubbleRole(el, text) {
+    if (!el || !el.getAttribute) return '';
+    const roleAttr = String(
+      el.getAttribute('data-message-author-role') ||
+      el.getAttribute('data-author-role') ||
+      el.getAttribute('data-role') ||
+      el.getAttribute('data-sender') ||
+      el.getAttribute('data-testid') ||
+      '',
+    ).toLowerCase();
+    const cls = String(el.className || '').toLowerCase();
+    const combined = `${roleAttr} ${cls}`;
+
+    if (/\b(assistant|model|bot|agent|ai|response|reply)\b/.test(combined) || /assistant-message|model-response|ai-message|agent-message/.test(combined)) {
+      return 'ai';
+    }
+    if (/\b(user|human|prompt|query)\b/.test(combined) || /user-message|human-message|user-turn/.test(combined)) {
+      return 'user';
+    }
+    if (REROLL_USER_MARKER_RE.test(text) || /^【(全新开局|续档继承|恢复版本)】/.test(text)) {
+      return 'user';
+    }
+    return '';
+  }
+
+  function dedupeOuterElements(items) {
+    const out = [];
+    for (const item of items) {
+      const isNested = items.some((other) => other.el !== item.el && typeof other.el.contains === 'function' && other.el.contains(item.el));
+      if (!isNested) out.push(item);
+    }
+    return out;
+  }
+
+  function collectChatBubblesInDoc(doc) {
+    if (!doc || !doc.body) return [];
+    const primarySelector = [
+      '[data-message-author-role]',
+      '[data-author-role]',
+      '[data-role="assistant"]',
+      '[data-role="model"]',
+      '[data-role="user"]',
+      '[data-sender="assistant"]',
+      '[data-sender="model"]',
+      '[data-sender="user"]',
+      '[data-testid*="assistant"]',
+      '[data-testid*="model-response"]',
+      '[data-testid*="user-message"]',
+      '[data-testid*="chat-message"]',
+    ].join(', ');
+
+    let candidates = [];
+    try {
+      candidates = Array.from(doc.querySelectorAll(primarySelector));
+    } catch {
+      candidates = [];
+    }
+
+    if (candidates.length === 0) {
+      const fallbackSelector = [
+        'article',
+        '[class*="message-turn"]',
+        '[class*="conversation-turn"]',
+        '[class*="chat-message"]',
+        '[class*="message-bubble"]',
+        '[class*="assistant-message"]',
+        '[class*="user-message"]',
+        '[class*="model-response"]',
+      ].join(', ');
+      try {
+        candidates = Array.from(doc.querySelectorAll(fallbackSelector));
+      } catch {
+        candidates = [];
+      }
+    }
+
+    const found = [];
+    const seen = new Set();
+    for (const el of candidates) {
+      if (!el || seen.has(el) || isExcludedSwipeElement(el)) continue;
+      seen.add(el);
+      const text = extractBubbleText(el);
+      if (!text) continue;
+      const role = classifyBubbleRole(el, text);
+      if (!role) continue;
+      found.push({ el, role, text });
+    }
+    return dedupeOuterElements(found);
+  }
+
+  function findChatContext() {
+    const docs = [];
+    collectAccessibleDocs(document, 0, docs);
+    let bestDoc = null;
+    let bestBubbles = [];
+    for (const doc of docs) {
+      const bubbles = collectChatBubblesInDoc(doc);
+      if (bubbles.length > bestBubbles.length) {
+        bestDoc = doc;
+        bestBubbles = bubbles;
+      }
+    }
+    return { doc: bestDoc, bubbles: bestBubbles };
+  }
+
+  function extractLatestAiReplyText() {
+    const ctx = findChatContext();
+    for (let i = ctx.bubbles.length - 1; i >= 0; i -= 1) {
+      if (ctx.bubbles[i].role === 'ai' && ctx.bubbles[i].text) {
+        return ctx.bubbles[i].text.slice(0, 12000);
+      }
+    }
+    return '';
+  }
+
+  function isElementUsableComposer(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (typeof el.closest === 'function') {
+      if (
+        el.closest('#rp-core-capsule-host') ||
+        el.closest('#shujuku-capsule-host') ||
+        el.closest(`[${SWIPE_UI_ATTR}="1"]`)
+      ) {
+        return false;
+      }
+    }
+    if (el.disabled || el.readOnly) return false;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    return true;
+  }
+
+  function findComposerInput() {
+    const docs = [];
+    collectAccessibleDocs(document, 0, docs);
+    const selectors = [
+      '[id="antigravity.agentSidePanelInputBox"] textarea',
+      '[id="antigravity.agentSidePanelInputBox"] [contenteditable="true"]',
+      '[id="antigravity.agentSidePanelInputBox"]',
+      '.surface-composer textarea',
+      '.surface-composer [contenteditable="true"]',
+      '.surface-composer-card textarea',
+      '.surface-composer-card [contenteditable="true"]',
+      'textarea[placeholder]',
+      '[contenteditable="true"][role="textbox"]',
+      '[contenteditable="plaintext-only"]',
+      'div[contenteditable="true"]',
+      'textarea',
+    ];
+    for (const doc of docs) {
+      for (const sel of selectors) {
+        let nodes = [];
+        try {
+          nodes = Array.from(doc.querySelectorAll(sel));
+        } catch {
+          nodes = [];
+        }
+        for (const el of nodes) {
+          if (!isElementUsableComposer(el)) continue;
+          const tag = String(el.tagName || '').toUpperCase();
+          const isEditable = tag === 'TEXTAREA' || tag === 'INPUT' || el.isContentEditable || el.getAttribute('contenteditable') === 'true' || el.getAttribute('contenteditable') === 'plaintext-only';
+          if (isEditable) return { el, doc };
+        }
+      }
+    }
+    return null;
+  }
+
+  function fillComposerInput(text) {
+    const found = findComposerInput();
+    if (!found || !found.el) return false;
+    const { el, doc } = found;
+    try {
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const win = doc.defaultView || window;
+        const proto = tag === 'TEXTAREA'
+          ? (win.HTMLTextAreaElement && win.HTMLTextAreaElement.prototype)
+          : (win.HTMLInputElement && win.HTMLInputElement.prototype);
+        const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (typeof setter === 'function') {
+          setter.call(el, text);
+        } else {
+          el.value = text;
+        }
+        if (typeof el.focus === 'function') el.focus();
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+
+      if (typeof el.focus === 'function') el.focus();
+      let inserted = false;
+      try {
+        if (typeof doc.execCommand === 'function') {
+          doc.execCommand('selectAll', false);
+          inserted = Boolean(doc.execCommand('insertText', false, text));
+        }
+      } catch {
+        inserted = false;
+      }
+      if (!inserted || String(el.textContent || '') !== text) {
+        el.textContent = text;
+      }
+      try {
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+      } catch {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function buildFallbackRerollCommand(norm, direction) {
+    const cardId = norm.activeCardId || (norm.activeCard ? norm.activeCard.id : '');
+    const branch = norm.activeBranch || 'main';
+    const cleanDir = String(direction || '').trim();
+    const coord = cardId ? `（cardId=${cardId}，branch=${branch}）` : '';
+    const dirPart = cleanDir ? `微调方向：${cleanDir}。` : '请换一种叙事切入点或细节展开重写。';
+    return `【重 Roll】请忽略并重新生成你的上一条回复${coord}。${dirPart}请保持当前角色设定与剧情连贯，不要重复上一版废稿的措辞。`;
+  }
+
+  function buildFallbackRestoreCommand(norm, versionObj) {
+    const cardId = norm.activeCardId || (norm.activeCard ? norm.activeCard.id : '');
+    const branch = norm.activeBranch || 'main';
+    const coord = cardId ? `（cardId=${cardId}，branch=${branch}）` : '';
+    const snippet = String(versionObj?.text || '').slice(0, 200);
+    return `【恢复版本】请以我选中的历史版本作为上一轮正文${coord}继续后续剧情。参考片段：${snippet}`;
+  }
+
+  async function executeReroll(options) {
+    const opts = options || {};
+    if (state.rerollBusy) return null;
+
+    const norm = normalizeState(state.latestState);
+    const online = Boolean(state.bridgeWin);
+    const instruction = String(opts.direction ?? state.rerollDirection ?? '').trim();
+    const hasSnap = Boolean(norm.rerollState?.hasDbSnapshot);
+    const wantRollback = Boolean(opts.rollbackDb) && hasSnap;
+
+    const ctx = findChatContext();
+    let targetAiBubble = opts.sourceBubble || null;
+    if (!targetAiBubble) {
+      for (let i = ctx.bubbles.length - 1; i >= 0; i -= 1) {
+        if (ctx.bubbles[i].role === 'ai') {
+          targetAiBubble = ctx.bubbles[i].el;
+          break;
+        }
+      }
+    }
+    const currentText = String(opts.currentText ?? (targetAiBubble ? extractBubbleText(targetAiBubble) : extractLatestAiReplyText())).slice(0, 12000);
+    const isNewTurn = !swipeSession.tracking || (targetAiBubble ? !swipeSession.aiBubbles.includes(targetAiBubble) : false);
+
+    state.rerollBusy = true;
+    renderRerollCard();
+
+    try {
+      let promptText = '';
+      let dbRolledBack = false;
+
+      if (online && norm.activeCardId) {
+        const ack = await runAction('prepare_reroll', {
+          cardId: norm.activeCardId,
+          branch: norm.activeBranch,
+          instruction,
+          rollbackDb: wantRollback,
+          currentText,
+          newTurn: isNewTurn,
+        }, {
+          silentRender: true,
+          skipFinalRender: true,
+        });
+        if (!ack) return null;
+        promptText = String(ack.data?.rerollPrompt || '').trim();
+        dbRolledBack = Boolean(ack.data?.dbRolledBack);
+      }
+
+      if (!promptText) {
+        promptText = buildFallbackRerollCommand(norm, instruction);
+      }
+
+      const copied = await copyTextToClipboard(promptText);
+      const filled = opts.fillComposer ? fillComposerInput(promptText) : false;
+
+      if (state.swipeFoldEnabled && targetAiBubble) {
+        beginRerollTracking(ctx.doc || targetAiBubble.ownerDocument || document, targetAiBubble);
+      }
+
+      if (opts.fillComposer) {
+        if (filled && dbRolledBack) {
+          showToast(copied ? '已回滚数据库快照，并填入输入框与剪贴板' : '已回滚数据库快照并填入输入框', 'ok');
+        } else if (filled) {
+          showToast(copied ? '已填入输入框并复制，请确认后发送' : '已填入输入框，请确认后发送', 'ok');
+        } else if (dbRolledBack) {
+          showToast(copied ? '已回滚数据库快照并复制重 Roll 指令' : '已回滚数据库快照，请手动复制', copied ? 'ok' : 'error');
+        } else {
+          showToast(copied ? '未定位到输入框，已复制重 Roll 指令' : '复制失败，请手动重试', copied ? 'ok' : 'error');
+        }
+      } else if (dbRolledBack) {
+        showToast(copied ? '已回滚数据库快照并复制重 Roll 指令' : '已回滚数据库快照，复制失败', copied ? 'ok' : 'error');
+      } else {
+        showToast(copied ? '已复制重 Roll 指令，请粘贴到目标对话' : '复制失败，请手动重试', copied ? 'ok' : 'error');
+      }
+
+      state.rerollDirection = '';
+      swipeSession.quickDirection = '';
+      swipeSession.popoverOpen = false;
+      if (opts.closePanelOnSuccess) {
+        state.rerollPanelOpen = false;
+      }
+      if (state.swipeFoldEnabled) {
+        renderSwipeBar();
+      }
+      return { promptText, copied, filled, dbRolledBack };
+    } finally {
+      state.rerollBusy = false;
+      if (state.open) {
+        renderRerollCard();
+        renderFooter();
+      }
+    }
+  }
+
+  async function handleSelectSwipe(nextIdx, copyAfter, silent) {
+    const norm = normalizeState(state.latestState);
+    if (!state.bridgeWin || !norm.activeCardId) return null;
+    const rs = norm.rerollState;
+    const safeIdx = Math.max(0, Number(nextIdx) || 0);
+    const ack = await runAction('select_swipe', {
+      cardId: norm.activeCardId,
+      branch: norm.activeBranch,
+      turnId: rs.turnId || '',
+      index: safeIdx,
+    }, {
+      allowConcurrent: Boolean(silent),
+      silentRender: true,
+      skipFinalRender: true,
+    });
+    if (!ack) return null;
+
+    if (copyAfter) {
+      const restorePrompt = String(ack.data?.restorePrompt || '').trim() ||
+        buildFallbackRestoreCommand(norm, ack.data?.selectedVersion || rs.versions[safeIdx]);
+      const copied = await copyTextToClipboard(restorePrompt);
+      showToast(copied ? '已复制恢复此版指令，请粘贴到目标对话' : '复制失败，请手动重试', copied ? 'ok' : 'error');
+    }
+
+    if (state.open) {
+      renderRerollCard();
+      renderFooter();
+    }
+    return ack;
+  }
+
+  async function handleClearSwipes() {
+    const norm = normalizeState(state.latestState);
+    if (!state.bridgeWin || !norm.activeCardId) return;
+    const ack = await runAction('clear_swipes', {
+      cardId: norm.activeCardId,
+      branch: norm.activeBranch,
+    }, {
+      silentRender: true,
+      skipFinalRender: true,
+      successToast: '已清空版本记录',
+    });
+    if (ack && state.open) {
+      renderRerollCard();
+      renderFooter();
+    }
+  }
+
+  function restoreHiddenNodesInDoc(doc) {
+    if (!doc) return;
+    try {
+      const hidden = doc.querySelectorAll(`[${SWIPE_HIDDEN_ATTR}="1"]`);
+      hidden.forEach((node) => node.removeAttribute(SWIPE_HIDDEN_ATTR));
+      const bars = doc.querySelectorAll(`[${SWIPE_UI_ATTR}="1"]`);
+      bars.forEach((node) => {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      });
+    } catch {
+      // ignore DOM cleanup error
+    }
+  }
+
+  function disconnectSwipeObserver() {
+    if (swipeSession.observer) {
+      try { swipeSession.observer.disconnect(); } catch { /* ignore */ }
+      swipeSession.observer = null;
+      swipeSession.observerDoc = null;
+    }
+    if (swipeSession.scanTimer) {
+      clearTimeout(swipeSession.scanTimer);
+      swipeSession.scanTimer = null;
+    }
+  }
+
+  function resetSwipeSession(restoreDom) {
+    if (restoreDom) {
+      const docs = [];
+      collectAccessibleDocs(document, 0, docs);
+      if (swipeSession.doc && !docs.includes(swipeSession.doc)) docs.push(swipeSession.doc);
+      docs.forEach((doc) => restoreHiddenNodesInDoc(doc));
+    }
+    if (swipeSession.barEl && swipeSession.barEl.parentNode) {
+      try { swipeSession.barEl.parentNode.removeChild(swipeSession.barEl); } catch { /* ignore */ }
+    }
+    swipeSession.doc = null;
+    swipeSession.tracking = false;
+    swipeSession.aiBubbles = [];
+    swipeSession.foldedUserBubbles = [];
+    swipeSession.activeIndex = 0;
+    swipeSession.barEl = null;
+    swipeSession.popoverOpen = false;
+    swipeSession.quickDirection = '';
+    swipeSession.href = String(window.location.href || '');
+  }
+
+  function disableSwipeOverlayAndRestore() {
+    disconnectSwipeObserver();
+    resetSwipeSession(true);
+  }
+
+  function enableSwipeOverlay() {
+    swipeSession.href = String(window.location.href || '');
+    scanAndSyncSwipeUi();
+  }
+
+  function beginRerollTracking(doc, aiBubbleEl) {
+    if (!state.swipeFoldEnabled || !aiBubbleEl) return;
+    const targetDoc = doc || aiBubbleEl.ownerDocument || document;
+    ensureSwipeStyleInDoc(targetDoc);
+    if (swipeSession.doc && swipeSession.doc !== targetDoc) {
+      resetSwipeSession(true);
+    }
+    swipeSession.doc = targetDoc;
+    swipeSession.tracking = true;
+    if (!swipeSession.aiBubbles.includes(aiBubbleEl)) {
+      swipeSession.aiBubbles = [aiBubbleEl];
+      swipeSession.foldedUserBubbles = [];
+      swipeSession.activeIndex = 0;
+    }
+    attachSwipeObserver(targetDoc);
+    applySwipeVisibilityAndBar();
+  }
+
+  function attachSwipeObserver(doc) {
+    if (!doc || !doc.body || typeof MutationObserver !== 'function') return;
+    if (swipeSession.observer && swipeSession.observerDoc === doc) return;
+    disconnectSwipeObserver();
+    try {
+      const obs = new MutationObserver((mutations) => {
+        if (!state.swipeFoldEnabled) return;
+        let relevant = false;
+        for (const m of mutations) {
+          const target = m.target;
+          if (target && target.nodeType === 1) {
+            if (
+              target.id === 'rp-core-capsule-host' ||
+              target.id === 'shujuku-capsule-host' ||
+              (typeof target.closest === 'function' && target.closest(`[${SWIPE_UI_ATTR}="1"]`))
+            ) {
+              continue;
+            }
+          }
+          relevant = true;
+          break;
+        }
+        if (relevant) scheduleSwipeScan();
+      });
+      obs.observe(doc.body, { childList: true, subtree: true });
+      swipeSession.observer = obs;
+      swipeSession.observerDoc = doc;
+    } catch {
+      // ignore observer error
+    }
+  }
+
+  function scheduleSwipeScan() {
+    if (!state.swipeFoldEnabled) return;
+    if (swipeSession.scanTimer) return;
+    swipeSession.scanTimer = setTimeout(() => {
+      swipeSession.scanTimer = null;
+      scanAndSyncSwipeUi();
+    }, 240);
+  }
+
+  function checkConversationUrlChange() {
+    const curHref = String(window.location.href || '');
+    if (curHref !== swipeSession.href) {
+      disconnectSwipeObserver();
+      resetSwipeSession(true);
+      if (state.swipeFoldEnabled) {
+        scheduleSwipeScan();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function detectTailRerollGroup(bubbles) {
+    if (!Array.isArray(bubbles) || bubbles.length === 0) return null;
+
+    let lastAiIdx = -1;
+    for (let i = bubbles.length - 1; i >= 0; i -= 1) {
+      if (bubbles[i].role === 'ai') {
+        lastAiIdx = i;
+        break;
+      }
+    }
+    if (lastAiIdx === -1) return null;
+
+    const aiList = [bubbles[lastAiIdx].el];
+    const rerollUsers = [];
+    let cursor = lastAiIdx - 1;
+    let foundRerollLink = false;
+
+    while (cursor >= 0) {
+      const item = bubbles[cursor];
+      if (item.role === 'user' && REROLL_USER_MARKER_RE.test(item.text)) {
+        rerollUsers.unshift(item.el);
+        foundRerollLink = true;
+        cursor -= 1;
+        while (cursor >= 0 && bubbles[cursor].role === 'user' && REROLL_USER_MARKER_RE.test(bubbles[cursor].text)) {
+          rerollUsers.unshift(bubbles[cursor].el);
+          cursor -= 1;
+        }
+        if (cursor >= 0 && bubbles[cursor].role === 'ai') {
+          aiList.unshift(bubbles[cursor].el);
+          cursor -= 1;
+          continue;
+        }
+        break;
+      }
+      break;
+    }
+
+    if (foundRerollLink && aiList.length >= 2) {
+      return { aiBubbles: aiList, foldedUserBubbles: rerollUsers, isGroup: true };
+    }
+
+    if (swipeSession.tracking && swipeSession.aiBubbles.length > 0) {
+      const firstTracked = swipeSession.aiBubbles[0];
+      const startIdx = bubbles.findIndex((b) => b.el === firstTracked);
+      if (startIdx >= 0) {
+        const trackedAi = [];
+        const trackedUsers = [];
+        let brokenByNormalUser = false;
+        for (let i = startIdx; i < bubbles.length; i += 1) {
+          const b = bubbles[i];
+          if (b.role === 'ai') {
+            trackedAi.push(b.el);
+          } else if (b.role === 'user') {
+            if (REROLL_USER_MARKER_RE.test(b.text)) {
+              trackedUsers.push(b.el);
+            } else {
+              brokenByNormalUser = true;
+              break;
+            }
+          }
+        }
+        if (!brokenByNormalUser && trackedAi.length >= 1) {
+          return {
+            aiBubbles: trackedAi,
+            foldedUserBubbles: trackedUsers,
+            isGroup: trackedAi.length >= 2,
+          };
+        }
+      }
+    }
+
+    return {
+      aiBubbles: [bubbles[lastAiIdx].el],
+      foldedUserBubbles: [],
+      isGroup: false,
+    };
+  }
+
+  function switchWebSwipeVersion(nextIndex) {
+    const total = swipeSession.aiBubbles.length;
+    if (total < 2) return;
+    const clamped = Math.max(0, Math.min(total - 1, Number(nextIndex) || 0));
+    if (clamped === swipeSession.activeIndex) return;
+    swipeSession.activeIndex = clamped;
+    applySwipeVisibilityAndBar();
+
+    const norm = normalizeState(state.latestState);
+    if (state.bridgeWin && norm.activeCardId && norm.rerollState.versions.length > 0) {
+      const targetBackendIdx = Math.max(0, Math.min(norm.rerollState.versions.length - 1, clamped));
+      handleSelectSwipe(targetBackendIdx, false, true);
+    }
+  }
+
+  function renderSwipeBar() {
+    const doc = swipeSession.doc;
+    if (!state.swipeFoldEnabled || !doc) return;
+    const aiList = swipeSession.aiBubbles.filter((el) => el && doc.contains(el));
+    if (aiList.length === 0) {
+      if (swipeSession.barEl && swipeSession.barEl.parentNode) {
+        swipeSession.barEl.parentNode.removeChild(swipeSession.barEl);
+      }
+      swipeSession.barEl = null;
+      return;
+    }
+
+    const activeIdx = Math.max(0, Math.min(aiList.length - 1, swipeSession.activeIndex));
+    swipeSession.activeIndex = activeIdx;
+    const anchorEl = aiList[activeIdx];
+    if (!anchorEl || !anchorEl.parentNode) return;
+
+    ensureSwipeStyleInDoc(doc);
+
+    if (!swipeSession.barEl || swipeSession.barEl.ownerDocument !== doc) {
+      const bar = doc.createElement('div');
+      bar.className = 'rp-swipe-bar';
+      bar.setAttribute(SWIPE_UI_ATTR, '1');
+      swipeSession.barEl = bar;
+    }
+
+    const barEl = swipeSession.barEl;
+    while (barEl.firstChild) barEl.removeChild(barEl.firstChild);
+
+    const pill = doc.createElement('div');
+    pill.className = 'rp-swipe-pill';
+
+    if (aiList.length >= 2) {
+      const prevBtn = doc.createElement('button');
+      prevBtn.type = 'button';
+      prevBtn.className = 'rp-swipe-btn';
+      prevBtn.textContent = '◀';
+      prevBtn.title = '上一版';
+      prevBtn.setAttribute('aria-label', '上一版');
+      prevBtn.disabled = activeIdx <= 0;
+      prevBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        switchWebSwipeVersion(activeIdx - 1);
+      });
+
+      const counter = doc.createElement('span');
+      counter.className = 'rp-swipe-count';
+      counter.textContent = `${activeIdx + 1} / ${aiList.length}`;
+
+      const nextBtn = doc.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'rp-swipe-btn';
+      nextBtn.textContent = '▶';
+      nextBtn.title = '下一版';
+      nextBtn.setAttribute('aria-label', '下一版');
+      nextBtn.disabled = activeIdx >= aiList.length - 1;
+      nextBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        switchWebSwipeVersion(activeIdx + 1);
+      });
+
+      const sep = doc.createElement('span');
+      sep.className = 'rp-swipe-sep';
+
+      pill.appendChild(prevBtn);
+      pill.appendChild(counter);
+      pill.appendChild(nextBtn);
+      pill.appendChild(sep);
+    }
+
+    const rerollBtn = doc.createElement('button');
+    rerollBtn.type = 'button';
+    rerollBtn.className = `rp-swipe-btn${swipeSession.popoverOpen ? ' is-accent' : ''}`;
+    rerollBtn.textContent = '重 Roll';
+    rerollBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      swipeSession.popoverOpen = !swipeSession.popoverOpen;
+      renderSwipeBar();
+    });
+    pill.appendChild(rerollBtn);
+    barEl.appendChild(pill);
+
+    if (swipeSession.popoverOpen) {
+      const norm = normalizeState(state.latestState);
+      const hasSnap = Boolean(norm.rerollState?.hasDbSnapshot);
+
+      const pop = doc.createElement('div');
+      pop.className = 'rp-swipe-quick-pop';
+      pop.addEventListener('click', (e) => e.stopPropagation());
+
+      const input = doc.createElement('input');
+      input.type = 'text';
+      input.className = 'rp-swipe-quick-input';
+      input.placeholder = '可选：输入微调方向（如语气更克制、换个切入点）';
+      input.value = swipeSession.quickDirection;
+      input.addEventListener('input', (e) => {
+        swipeSession.quickDirection = e.target.value;
+      });
+      pop.appendChild(input);
+
+      const checkLabel = doc.createElement('label');
+      checkLabel.className = `rp-swipe-quick-check${hasSnap ? '' : ' is-disabled'}`;
+      const checkInput = doc.createElement('input');
+      checkInput.type = 'checkbox';
+      checkInput.checked = hasSnap && swipeSession.quickRollbackDb;
+      checkInput.disabled = !hasSnap;
+      checkInput.addEventListener('change', (e) => {
+        swipeSession.quickRollbackDb = Boolean(e.target.checked);
+      });
+      const checkText = doc.createElement('span');
+      checkText.textContent = hasSnap ? '同时回滚奶龙数据库上一轮快照' : '当前分支暂无可回滚快照';
+      checkLabel.appendChild(checkInput);
+      checkLabel.appendChild(checkText);
+      pop.appendChild(checkLabel);
+
+      const actions = doc.createElement('div');
+      actions.className = 'rp-swipe-quick-actions';
+
+      const cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'rp-swipe-quick-btn';
+      cancelBtn.textContent = '取消';
+      cancelBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        swipeSession.popoverOpen = false;
+        renderSwipeBar();
+      });
+
+      const copyOnlyBtn = doc.createElement('button');
+      copyOnlyBtn.type = 'button';
+      copyOnlyBtn.className = 'rp-swipe-quick-btn';
+      copyOnlyBtn.textContent = '仅复制';
+      copyOnlyBtn.disabled = state.rerollBusy;
+      copyOnlyBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        executeReroll({
+          fillComposer: false,
+          direction: swipeSession.quickDirection,
+          rollbackDb: hasSnap && swipeSession.quickRollbackDb,
+          sourceBubble: anchorEl,
+          closePanelOnSuccess: false,
+        });
+      });
+
+      const fillBtn = doc.createElement('button');
+      fillBtn.type = 'button';
+      fillBtn.className = 'rp-swipe-quick-btn is-primary';
+      fillBtn.textContent = state.rerollBusy ? '处理中...' : '填入并复制';
+      fillBtn.disabled = state.rerollBusy;
+      fillBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        executeReroll({
+          fillComposer: true,
+          direction: swipeSession.quickDirection,
+          rollbackDb: hasSnap && swipeSession.quickRollbackDb,
+          sourceBubble: anchorEl,
+          closePanelOnSuccess: false,
+        });
+      });
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(copyOnlyBtn);
+      actions.appendChild(fillBtn);
+      pop.appendChild(actions);
+      barEl.appendChild(pop);
+    }
+
+    if (barEl.previousSibling !== anchorEl || barEl.parentNode !== anchorEl.parentNode) {
+      anchorEl.parentNode.insertBefore(barEl, anchorEl.nextSibling);
+    }
+  }
+
+  function applySwipeVisibilityAndBar() {
+    if (!state.swipeFoldEnabled || !swipeSession.doc) return;
+    const doc = swipeSession.doc;
+    ensureSwipeStyleInDoc(doc);
+
+    const aiList = swipeSession.aiBubbles.filter((el) => el && doc.contains(el));
+    swipeSession.aiBubbles = aiList;
+    if (aiList.length === 0) {
+      if (swipeSession.barEl && swipeSession.barEl.parentNode) {
+        swipeSession.barEl.parentNode.removeChild(swipeSession.barEl);
+      }
+      swipeSession.barEl = null;
+      return;
+    }
+
+    const activeIdx = Math.max(0, Math.min(aiList.length - 1, swipeSession.activeIndex));
+    swipeSession.activeIndex = activeIdx;
+
+    if (aiList.length >= 2) {
+      for (let i = 0; i < aiList.length; i += 1) {
+        if (i === activeIdx) {
+          aiList[i].removeAttribute(SWIPE_HIDDEN_ATTR);
+        } else {
+          aiList[i].setAttribute(SWIPE_HIDDEN_ATTR, '1');
+        }
+      }
+      for (const userEl of swipeSession.foldedUserBubbles) {
+        if (userEl && doc.contains(userEl)) {
+          userEl.setAttribute(SWIPE_HIDDEN_ATTR, '1');
+        }
+      }
+    } else {
+      aiList[0].removeAttribute(SWIPE_HIDDEN_ATTR);
+    }
+
+    renderSwipeBar();
+  }
+
+  function scanAndSyncSwipeUi() {
+    if (checkConversationUrlChange()) return;
+    if (!state.swipeFoldEnabled) return;
+
+    const ctx = findChatContext();
+    if (!ctx.doc || ctx.bubbles.length === 0) {
+      if (swipeSession.barEl && swipeSession.barEl.parentNode) {
+        try { swipeSession.barEl.parentNode.removeChild(swipeSession.barEl); } catch { /* ignore */ }
+        swipeSession.barEl = null;
+      }
+      return;
+    }
+
+    if (swipeSession.doc && swipeSession.doc !== ctx.doc) {
+      restoreHiddenNodesInDoc(swipeSession.doc);
+    }
+    swipeSession.doc = ctx.doc;
+    attachSwipeObserver(ctx.doc);
+
+    const detected = detectTailRerollGroup(ctx.bubbles);
+    if (!detected || detected.aiBubbles.length === 0) {
+      if (swipeSession.barEl && swipeSession.barEl.parentNode) {
+        swipeSession.barEl.parentNode.removeChild(swipeSession.barEl);
+        swipeSession.barEl = null;
+      }
+      return;
+    }
+
+    const prevAi = swipeSession.aiBubbles;
+    const nextAi = detected.aiBubbles;
+    const sameFirst = prevAi.length > 0 && prevAi[0] === nextAi[0];
+    const grew = nextAi.length > prevAi.length || !sameFirst;
+
+    const prevSet = new Set(prevAi);
+    const nextSet = new Set(nextAi);
+    for (const oldEl of prevSet) {
+      if (!nextSet.has(oldEl) && oldEl && ctx.doc.contains(oldEl)) {
+        oldEl.removeAttribute(SWIPE_HIDDEN_ATTR);
+      }
+    }
+
+    const nextUserSet = new Set(detected.foldedUserBubbles);
+    for (const oldUser of swipeSession.foldedUserBubbles) {
+      if (!nextUserSet.has(oldUser) && oldUser && ctx.doc.contains(oldUser)) {
+        oldUser.removeAttribute(SWIPE_HIDDEN_ATTR);
+      }
+    }
+
+    swipeSession.aiBubbles = nextAi;
+    swipeSession.foldedUserBubbles = detected.foldedUserBubbles;
+    if (detected.isGroup) {
+      swipeSession.tracking = true;
+    }
+    if (grew) {
+      swipeSession.activeIndex = nextAi.length - 1;
+    } else {
+      swipeSession.activeIndex = Math.max(0, Math.min(nextAi.length - 1, swipeSession.activeIndex));
+    }
+
+    applySwipeVisibilityAndBar();
+  }
+
   // ==================== Global Events & Startup ====================
 
   window.addEventListener('message', handleWindowMessage);
@@ -3386,9 +5044,16 @@
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.open) {
       if (state.themeMenuOpen) closeThemePopover();
-      else closeOverlay();
+      else if (state.rerollPanelOpen) {
+        state.rerollPanelOpen = false;
+        renderRerollCard();
+        renderFooter();
+      } else closeOverlay();
     }
   });
+
+  window.addEventListener('popstate', checkConversationUrlChange);
+  window.addEventListener('hashchange', checkConversationUrlChange);
 
   window.addEventListener('resize', () => {
     applySavedFabPosition();
@@ -3416,18 +5081,23 @@
     queryQrDockStatus();
     pingBridgeFrames();
     requestOatCreamTheme();
+    if (state.swipeFoldEnabled) {
+      enableSwipeOverlay();
+    }
 
     setTimeout(() => {
       registerWithQrDock();
       queryQrDockStatus();
       if (!state.bridgeWin) pingBridgeFrames();
       if (!state.themeFromLiveSync) requestOatCreamTheme();
+      if (state.swipeFoldEnabled) scanAndSyncSwipeUi();
     }, 500);
 
     setTimeout(() => {
       registerWithQrDock();
       if (!state.bridgeWin) pingBridgeFrames();
       if (!state.themeFromLiveSync) requestOatCreamTheme();
+      if (state.swipeFoldEnabled) scanAndSyncSwipeUi();
     }, 1500);
 
     setTimeout(() => {
@@ -3440,6 +5110,8 @@
       registerWithQrDock();
       if (!state.bridgeWin) pingBridgeFrames();
       if (!state.themeFromLiveSync) requestOatCreamTheme();
+      checkConversationUrlChange();
+      if (state.swipeFoldEnabled) scanAndSyncSwipeUi();
     }, DOCK_HEARTBEAT_MS);
   }
 
