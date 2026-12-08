@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         酒馆数据库胶囊
+// @name         奶龙数据库胶囊
 // @namespace    rp-studio-shujuku-capsule
-// @version      0.1.3
-// @description  Antigravity 网页端酒馆数据库浮层，接入底部胶囊栏查看编辑表格、切换模板与控制填表频率。
+// @version      0.1.4
+// @description  Antigravity 网页端奶龙数据库浮层，接入底部胶囊栏查看编辑表格、切换模板与控制填表频率。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/shujuku-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/shujuku-capsule.user.js
@@ -535,7 +535,7 @@
       type: 'agy-qr-dock-register',
       id: 'shujuku',
       label: '数据库',
-      title: '酒馆数据库',
+      title: '奶龙数据库',
       order: 36,
       online: Boolean(state.bridgeWin),
       badge: getCurrentBadge(),
@@ -594,7 +594,7 @@
   function sendBridgeAction(action, payload) {
     return new Promise((resolve, reject) => {
       if (!state.bridgeWin) {
-        reject(new Error('请先在对话中打开一次「酒馆数据库」侧边栏以建立连接'));
+        reject(new Error('请先在对话中打开一次「奶龙数据库」侧边栏以建立连接'));
         return;
       }
       const requestId = `shujuku_${Date.now()}_${++reqSeq}`;
@@ -2160,8 +2160,8 @@
       class: 'sj-fab is-hidden',
       role: 'button',
       tabindex: '0',
-      title: '酒馆数据库',
-      'aria-label': '酒馆数据库',
+      title: '奶龙数据库',
+      'aria-label': '奶龙数据库',
     }, [
       fabDotEl,
       createEl('span', { text: '数据库' }),
@@ -2204,7 +2204,7 @@
     const headerEl = createEl('div', { class: 'sj-header' }, [
       createEl('div', { class: 'sj-header-left' }, [
         createEl('div', { class: 'sj-title-row' }, [
-          createEl('h2', { class: 'sj-title', text: '酒馆数据库' }),
+          createEl('h2', { class: 'sj-title', text: '奶龙数据库' }),
           headerStatusEl,
         ]),
         headerSubEl,
@@ -2244,7 +2244,7 @@
     disconnectBannerEl = createEl('div', { class: 'sj-banner' }, [
       createEl('p', {
         class: 'sj-banner-text',
-        text: '请先在对话中打开一次「酒馆数据库」侧边栏以建立连接。',
+        text: '请先在对话中打开一次「奶龙数据库」侧边栏以建立连接。',
       }),
       createEl('button', {
         type: 'button',
@@ -2265,7 +2265,7 @@
       class: 'sj-drawer',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': '酒馆数据库',
+      'aria-label': '奶龙数据库',
       onclick: (e) => {
         e.stopPropagation();
         closeThemePopover();
@@ -2344,7 +2344,7 @@
     const sess = norm.activeSessionLabel && norm.activeSessionLabel !== '未选会话'
       ? `（当前会话：${norm.activeSessionLabel}）`
       : '';
-    return `请立即整理最近对话剧情，更新酒馆数据库表格并保存快照${sess}。`;
+    return `请立即整理最近对话剧情，更新奶龙数据库表格并保存快照${sess}。`;
   }
 
   // ==================== Rendering Core ====================
@@ -3157,8 +3157,8 @@
   });
 
   if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('打开 / 关闭酒馆数据库', toggleOverlay);
-    GM_registerMenuCommand('刷新酒馆数据库状态', () => {
+    GM_registerMenuCommand('打开 / 关闭奶龙数据库', toggleOverlay);
+    GM_registerMenuCommand('刷新奶龙数据库状态', () => {
       registerWithQrDock();
       if (state.bridgeWin) {
         runAction('refresh', {}, { successToast: '已刷新' });

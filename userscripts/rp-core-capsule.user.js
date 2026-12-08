@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RP 中控胶囊
 // @namespace    rp-studio-rp-core-capsule
-// @version      0.2.2
+// @version      0.2.3
 // @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏快速切换模块、角色卡分支与预设。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
@@ -49,8 +49,8 @@
     },
     {
       key: 'shujuku',
-      label: 'shujuku',
-      desc: '酒馆数据库表格与记忆',
+      label: '奶龙数据库',
+      desc: '奶龙数据库表格与记忆',
       pending: false,
       defaultValue: false,
     },

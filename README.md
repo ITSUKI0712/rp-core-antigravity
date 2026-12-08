@@ -8,6 +8,6 @@ Userscripts for Antigravity web.
 - GitHub Raw: https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
 - jsDelivr: https://cdn.jsdelivr.net/gh/ITSUKI0712/rp-core-antigravity@main/userscripts/rp-core-capsule.user.js
 
-### 2. 酒馆数据库胶囊 (`shujuku-capsule.user.js`)
+### 2. 奶龙数据库胶囊 (`shujuku-capsule.user.js`)
 - GitHub Raw: https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/shujuku-capsule.user.js
 - jsDelivr: https://cdn.jsdelivr.net/gh/ITSUKI0712/rp-core-antigravity@main/userscripts/shujuku-capsule.user.js
