@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RP 中控胶囊
 // @namespace    rp-studio-rp-core-capsule
-// @version      0.2.1
+// @version      0.2.2
 // @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏快速切换模块、角色卡分支与预设。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
@@ -2351,7 +2351,6 @@
     clearNode(footerEl);
     const online = Boolean(state.bridgeWin);
     const norm = normalizeState(state.latestState);
-    const canDirectSend = online && norm.canSendChat;
 
     const cardName = norm.activeCard ? norm.activeCard.title : '未选角色卡';
     const branchName = norm.activeBranch || '未选分支';
@@ -2364,28 +2363,17 @@
 
     const infoChildren = [
       createEl('div', { class: 'rp-footer-summary', text: summaryText }),
+      createEl('div', { class: 'rp-footer-note', text: '粘贴到目标对话即可开始' }),
     ];
-    if (!canDirectSend) {
-      infoChildren.push(createEl('div', { class: 'rp-footer-note', text: '粘贴到新对话即可开始' }));
-    }
 
     const launchBtn = createEl('button', {
       type: 'button',
       class: 'rp-btn rp-btn-primary rp-launch-btn',
-      text: canDirectSend
-        ? (state.busyAction === 'send_chat_message' ? '正在发送…' : '发送游玩指令')
-        : '复制游玩指令',
-      disabled: canDirectSend && Boolean(state.busyAction),
+      text: '复制游玩指令',
       onclick: async () => {
         const cmd = buildApplyMessage(norm);
-        if (canDirectSend) {
-          await runAction('send_chat_message', { text: cmd }, {
-            successToast: '已发送游玩指令',
-          });
-        } else {
-          const copied = await copyTextToClipboard(cmd);
-          showToast(copied ? '已复制游玩指令，粘贴到新对话即可开始' : '复制失败，请手动重试', copied ? 'ok' : 'error');
-        }
+        const copied = await copyTextToClipboard(cmd);
+        showToast(copied ? '已复制游玩指令，请粘贴到目标对话' : '复制失败，请手动重试', copied ? 'ok' : 'error');
       },
     });
 
