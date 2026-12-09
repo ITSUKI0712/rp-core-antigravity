@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         RP 中控胶囊
+// @name         RP 月台胶囊
 // @namespace    rp-studio-rp-core-capsule
-// @version      0.4.1
-// @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏管理多对话绑定、模块开关、角色卡分支、预设与重 Roll 翻页。
+// @version      0.6.1
+// @description  Antigravity 网页端 RP 月台浮层，接入底部胶囊栏管理多对话绑定、模块开关、RP 罗盘、角色卡细调、写作模块预览改名与重 Roll 翻页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
@@ -36,30 +36,23 @@
   const MODULE_SWITCH_GROUP = [
     {
       key: 'igs_stage',
-      label: 'igs-stage',
-      desc: 'Galgame 演出舞台',
+      label: '演出舞台',
+      desc: 'Galgame 立绘与逐句演出',
       pending: false,
       defaultValue: false,
     },
     {
       key: 'trpg_table',
-      label: 'trpg-table',
-      desc: '跑团骰盘与行动条',
+      label: 'RP 罗盘',
+      desc: '状态速览、掷骰检定与行动条',
       pending: false,
       defaultValue: false,
     },
     {
       key: 'shujuku',
       label: '轻忆数据库',
-      desc: '轻忆数据库本地表格与长期记忆',
+      desc: '表格与长期记忆',
       pending: false,
-      defaultValue: false,
-    },
-    {
-      key: 'tianyin_phone',
-      label: '天音小手机',
-      desc: '私聊、群聊与动态',
-      pending: true,
       defaultValue: false,
     },
   ];
@@ -69,13 +62,6 @@
       key: 'takeover_status_and_choices',
       label: '隐藏正文状态栏与选项',
       desc: '正文保持纯叙事',
-      pending: false,
-      defaultValue: true,
-    },
-    {
-      key: 'anti_ai_words',
-      label: '去 AI 八股',
-      desc: '启用禁词检查',
       pending: false,
       defaultValue: true,
     },
@@ -93,7 +79,7 @@
   const TABS = [
     { id: 'switches', label: '开关' },
     { id: 'cards', label: '角色卡' },
-    { id: 'writing', label: '预设' },
+    { id: 'writing', label: '写作' },
     { id: 'peripherals', label: '扩展' },
   ];
 
@@ -324,6 +310,20 @@
     bindTitleTouched: false,
     renamingConvId: '',
     renamingDraft: '',
+    moduleQuery: '',
+    moduleOnlyEnabled: false,
+    moduleScope: 'branch',
+    moduleResetConfirm: false,
+    expandedModuleGroups: new Set(['00_核心底线', 'styles_39']),
+    previewModuleId: '',
+    previewModuleCache: {},
+    previewModuleLoadingId: '',
+    renamingModuleId: '',
+    renamingModuleDraft: '',
+    diceOpen: false,
+    diceExpr: '1d100',
+    diceTarget: '',
+    diceHistory: [],
   };
 
   if (!TABS.some((t) => t.id === state.activeTab)) state.activeTab = 'switches';
@@ -582,6 +582,47 @@
         };
       });
     const branchSlots = isPlainObject(r.branchSlots) ? r.branchSlots : {};
+    const lastActiveBinding = isPlainObject(r.lastActiveBinding) && r.lastActiveBinding.cardId && r.lastActiveBinding.branch
+      ? {
+          cardId: String(r.lastActiveBinding.cardId || ''),
+          cardName: String(r.lastActiveBinding.cardName || r.lastActiveBinding.cardId || ''),
+          branch: String(r.lastActiveBinding.branch || ''),
+          displayTitle: String(r.lastActiveBinding.displayTitle || ''),
+          updatedAt: String(r.lastActiveBinding.updatedAt || ''),
+        }
+      : null;
+    const rawWm = isPlainObject(r.writingModules) ? r.writingModules : {};
+    const writingModules = {
+      stats: isPlainObject(rawWm.stats)
+        ? {
+            total: Number(rawWm.stats.total) || 0,
+            enabledCount: Number(rawWm.stats.enabledCount) || 0,
+            activeStyleTitle: String(rawWm.stats.activeStyleTitle || ''),
+          }
+        : { total: 0, enabledCount: 0, activeStyleTitle: '' },
+      groups: Array.isArray(rawWm.groups)
+        ? rawWm.groups.map((g) => ({
+            key: String(g.key || ''),
+            label: String(g.label || g.key || ''),
+            order: Number(g.order) || 0,
+            enabledCount: Number(g.enabledCount) || 0,
+            totalCount: Number(g.totalCount) || 0,
+            items: Array.isArray(g.items)
+              ? g.items.map((m) => ({
+                  id: String(m.id || ''),
+                  title: String(m.title || ''),
+                  group: String(m.group || g.key || ''),
+                  selection: String(m.selection || 'multi'),
+                  singleKey: String(m.singleKey || ''),
+                  defaultEnabled: Boolean(m.defaultEnabled),
+                  enabled: Boolean(m.enabled),
+                  source: String(m.source || 'default'),
+                  order: Number(m.order) || 0,
+                }))
+              : [],
+          }))
+        : [],
+    };
 
     return {
       activeCardId,
@@ -589,6 +630,7 @@
       activeBranch,
       activeBranchObj,
       activePersonaId,
+      lastActiveBinding,
       cards,
       branches,
       openings,
@@ -604,6 +646,7 @@
         styleId: activeStyleId,
         addonStyleId,
       },
+      writingModules,
       presets: presetsList,
       activePresetId,
       activePresetDetail: isPlainObject(r.activePresetDetail) ? r.activePresetDetail : null,
@@ -645,8 +688,8 @@
     const payload = {
       type: 'agy-qr-dock-register',
       id: 'rp-core',
-      label: '中控',
-      title: 'RP 中控',
+      label: '月台',
+      title: 'RP 月台',
       order: 35,
       online: Boolean(state.bridgeWin),
       badge: getCurrentBadge(),
@@ -708,7 +751,7 @@
       requestOatCreamTheme();
     }
     if (!state.bridgeWin) {
-        reject(new Error('请先在对话中打开一次「RP 中控」侧边栏以建立连接'));
+        reject(new Error('请先在对话中打开一次「RP 月台」侧边栏以建立连接'));
         return;
       }
       const requestId = `rp_core_${Date.now()}_${++reqSeq}`;
@@ -2445,6 +2488,405 @@
         width: 100%;
       }
 
+      /* 一键续玩上一分支快捷条 */
+      .rp-quick-resume-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 11px;
+        border-radius: 12px;
+        border: 1px solid var(--border-strong);
+        background: var(--accent-soft);
+      }
+
+      .rp-quick-resume-info {
+        min-width: 0;
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .rp-quick-resume-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--fg-strong);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .rp-quick-resume-sub {
+        font-size: 11px;
+        color: var(--fg-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      /* 极简写作模块热插拔面板 */
+      .rp-mod-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .rp-mod-stat {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11.5px;
+        color: var(--fg-secondary);
+      }
+
+      .rp-mod-hint {
+        font-size: 11px;
+        color: var(--fg-muted);
+        line-height: 1.45;
+      }
+
+      .rp-mod-confirm {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-soft);
+        font-size: 12px;
+        color: var(--fg-strong);
+      }
+
+      .rp-mod-confirm-btns {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .rp-mod-group-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .rp-mod-group {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--bg-card);
+        overflow: hidden;
+      }
+
+      .rp-mod-group-head {
+        width: 100%;
+        border: none;
+        background: var(--bg-soft);
+        color: var(--fg-strong);
+        padding: 10px 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        cursor: pointer;
+        font-family: inherit;
+        text-align: left;
+      }
+
+      .rp-mod-group-head:hover {
+        background: var(--bg-hover);
+      }
+
+      .rp-mod-group-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .rp-mod-group-arrow {
+        font-size: 10px;
+        color: var(--fg-secondary);
+        width: 12px;
+        text-align: center;
+        flex-shrink: 0;
+      }
+
+      .rp-mod-group-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--fg-strong);
+      }
+
+      .rp-mod-chip-grid {
+        padding: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        border-top: 1px solid var(--border);
+      }
+
+      .rp-mod-chip {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--bg-soft);
+        color: var(--fg-primary);
+        border-radius: 999px;
+        padding: 6px 11px;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.2;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        cursor: pointer;
+        max-width: 100%;
+        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+      }
+
+      .rp-mod-chip:hover:not(:disabled) {
+        background: var(--bg-hover);
+        border-color: var(--border-strong);
+      }
+
+      .rp-mod-chip.is-on {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-fg);
+        font-weight: 600;
+      }
+
+      .rp-mod-chip.is-on:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+
+      .rp-mod-chip:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+
+      .rp-mod-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        border: 1.5px solid currentColor;
+        flex-shrink: 0;
+        opacity: 0.72;
+      }
+
+      .rp-mod-chip.is-on .rp-mod-dot {
+        background: currentColor;
+        opacity: 1;
+      }
+
+      /* 写作模块双操作列表 + 预览改名卡片 */
+      .rp-mod-item-list {
+        display: flex;
+        flex-direction: column;
+        border-top: 1px solid var(--border);
+      }
+
+      .rp-mod-item-wrap {
+        border-bottom: 1px solid var(--border);
+      }
+
+      .rp-mod-item-wrap:last-child {
+        border-bottom: none;
+      }
+
+      .rp-mod-item-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        background: var(--bg-card);
+      }
+
+      .rp-mod-item-row.is-on {
+        background: var(--accent-soft);
+      }
+
+      .rp-mod-mini-toggle {
+        appearance: none;
+        border: 1.5px solid var(--border-strong);
+        background: var(--bg-card);
+        width: 20px;
+        height: 20px;
+        border-radius: 6px;
+        padding: 0;
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        color: transparent;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1;
+      }
+
+      .rp-mod-mini-toggle.is-single {
+        border-radius: 50%;
+      }
+
+      .rp-mod-mini-toggle.is-on {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-fg);
+      }
+
+      .rp-mod-mini-toggle:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .rp-mod-name-btn {
+        appearance: none;
+        border: none;
+        background: transparent;
+        padding: 2px 0;
+        flex: 1 1 auto;
+        min-width: 0;
+        text-align: left;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--fg-primary);
+        cursor: pointer;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .rp-mod-item-row.is-on .rp-mod-name-btn {
+        font-weight: 600;
+        color: var(--fg-strong);
+      }
+
+      .rp-mod-preview-card {
+        margin: 0 10px 10px;
+        padding: 10px;
+        border-radius: 11px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-soft);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .rp-mod-preview-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .rp-mod-preview-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--fg-strong);
+        word-break: break-word;
+      }
+
+      .rp-mod-preview-body {
+        padding: 9px 10px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        font-size: 12px;
+        line-height: 1.55;
+        color: var(--fg-primary);
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 220px;
+        overflow-y: auto;
+      }
+
+      /* RP 罗盘内置掷骰折叠卡 */
+      .rp-dice-card {
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--bg-card);
+        overflow: hidden;
+      }
+
+      .rp-dice-head {
+        width: 100%;
+        border: none;
+        background: var(--bg-soft);
+        color: var(--fg-strong);
+        padding: 10px 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        cursor: pointer;
+        font-family: inherit;
+        text-align: left;
+      }
+
+      .rp-dice-body {
+        padding: 11px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .rp-dice-quick-row {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .rp-dice-result {
+        padding: 10px;
+        border-radius: 11px;
+        border: 1px solid var(--border-strong);
+        background: var(--accent-soft);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .rp-dice-result-top {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .rp-dice-result-num {
+        font-size: 19px;
+        font-weight: 700;
+        color: var(--fg-strong);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .rp-dice-hist-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 5px 8px;
+        border-radius: 8px;
+        background: var(--bg-soft);
+        font-size: 11.5px;
+        color: var(--fg-secondary);
+      }
+
+      .rp-dice-hist-num {
+        font-weight: 700;
+        color: var(--fg-strong);
+        font-variant-numeric: tabular-nums;
+      }
+
       /* Global Persistent Launch Footer */
       .rp-footer {
         flex-shrink: 0;
@@ -2612,11 +3054,11 @@
       class: 'rp-fab is-hidden',
       role: 'button',
       tabindex: '0',
-      title: 'RP 中控',
-      'aria-label': 'RP 中控',
+      title: 'RP 月台',
+      'aria-label': 'RP 月台',
     }, [
       fabDotEl,
-      createEl('span', { text: '中控' }),
+      createEl('span', { text: '月台' }),
       fabBadgeEl,
     ]);
     applySavedFabPosition();
@@ -2656,7 +3098,7 @@
     const headerEl = createEl('div', { class: 'rp-header' }, [
       createEl('div', { class: 'rp-header-left' }, [
         createEl('div', { class: 'rp-title-row' }, [
-          createEl('h2', { class: 'rp-title', text: 'RP 中控' }),
+          createEl('h2', { class: 'rp-title', text: 'RP 月台' }),
           headerStatusEl,
         ]),
         headerSubEl,
@@ -2698,7 +3140,7 @@
     disconnectBannerEl = createEl('div', { class: 'rp-banner' }, [
       createEl('p', {
         class: 'rp-banner-text',
-        text: '请先在对话中打开一次「RP 中控」侧边栏以建立连接。',
+        text: '请先在对话中打开一次「RP 月台」侧边栏以建立连接。',
       }),
       createEl('button', {
         type: 'button',
@@ -2720,7 +3162,7 @@
       class: 'rp-drawer',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': 'RP 中控',
+      'aria-label': 'RP 月台',
       onclick: (e) => {
         e.stopPropagation();
         closeThemePopover();
@@ -3255,6 +3697,255 @@
       ]));
     }
     container.appendChild(writingCard);
+    container.appendChild(renderQuickDiceCard(online, norm));
+  }
+
+  function formatModuleDisplayTitle(rawTitle) {
+    const cleaned = String(rawTitle || '')
+      .replace(/[‼️❗️❗❓❔❕]+/gu, '')
+      .replace(/^[·•:\-\s]+/, '')
+      .trim();
+    return cleaned || String(rawTitle || '').trim();
+  }
+
+  function buildTuneCardPrompt(cardId) {
+    const c = String(cardId || '').trim() || '当前角色卡';
+    return `请帮我细调角色卡「${c}」（位于 RP_Studio/02_cards/${c}/）。请先只读梳理这份角色卡的核心设定、开场白列表、世界书分类与默认触发方式，列出可优化项，等我确认后再按我的要求逐项细调，不要直接改动文件。`;
+  }
+
+  function buildImportAndTunePrompt(filePath) {
+    const p = String(filePath || '').trim();
+    if (p) {
+      return `请使用 rp_core_import_card 导入角色卡「${p}」，并按 import-card.md 完成开卡建档；建档后先只读梳理这份角色卡的核心设定、开场白列表、世界书分类与默认触发方式，列出可优化项，等我确认后再按我的要求逐项细调。`;
+    }
+    return '请帮我导入一张新的角色卡并完成开卡建档；建档后先只读梳理核心设定、开场白列表、世界书分类与默认触发方式，列出可优化项，等我确认后再逐项细调。';
+  }
+
+  function copyCapsuleText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(text).then(() => true).catch(() => false);
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      (document.body || document.documentElement).appendChild(ta);
+      ta.select();
+      const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+      ta.remove();
+      return Promise.resolve(Boolean(ok));
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+
+  function cryptoRandomInt(min, max) {
+    const range = max - min + 1;
+    if (range <= 1) return min;
+    const cryptoObj = (typeof window !== 'undefined' && window.crypto) || (typeof globalThis !== 'undefined' && globalThis.crypto);
+    if (!cryptoObj || typeof cryptoObj.getRandomValues !== 'function') {
+      throw new Error('当前环境不支持安全随机数');
+    }
+    const maxValid = Math.floor(0x100000000 / range) * range;
+    const buf = new Uint32Array(1);
+    let val = 0;
+    do {
+      cryptoObj.getRandomValues(buf);
+      val = buf[0];
+    } while (val >= maxValid);
+    return min + (val % range);
+  }
+
+  function rollLocalDice(rawExpr, rawTarget) {
+    const exprClean = String(rawExpr || '1d100').trim().replace(/\s+/g, '');
+    const m = exprClean.match(/^(\d*)d(\d+)([+-]\d+)?$/i);
+    if (!m) throw new Error('骰式格式不正确，例如 1d100、1d20、2d6+2');
+    const count = m[1] ? Number(m[1]) : 1;
+    const sides = Number(m[2]);
+    const mod = m[3] ? Number(m[3]) : 0;
+    if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('骰子个数需在 1 到 50 之间');
+    if (!Number.isInteger(sides) || sides < 2 || sides > 1000) throw new Error('骰子面数需在 2 到 1000 之间');
+    const rolls = [];
+    let sum = 0;
+    for (let i = 0; i < count; i += 1) {
+      const r = cryptoRandomInt(1, sides);
+      rolls.push(r);
+      sum += r;
+    }
+    const total = sum + mod;
+    const normalizedExpr = `${count}d${sides}${mod > 0 ? `+${mod}` : mod < 0 ? `${mod}` : ''}`;
+
+    const targetStr = String(rawTarget ?? '').trim();
+    let outcome = '';
+    let outcomeDetail = '';
+    if (targetStr !== '') {
+      const parsedTarget = Number(targetStr);
+      if (!Number.isFinite(parsedTarget)) throw new Error('目标值需为数字');
+      const targetNum = Math.floor(parsedTarget);
+      const lowerBetter = count === 1 && sides === 100;
+      const passed = lowerBetter ? total <= targetNum : total >= targetNum;
+      outcome = passed ? '成功' : '失败';
+      outcomeDetail = lowerBetter ? `目标 ≤ ${targetNum}` : `目标 ≥ ${targetNum}`;
+    }
+
+    const detailParts = [`[${rolls.join(', ')}]`];
+    if (mod !== 0) detailParts.push(mod > 0 ? `+ ${mod}` : `- ${Math.abs(mod)}`);
+    const rollsText = detailParts.join(' ');
+    const summaryText = outcome
+      ? `【掷骰 ${normalizedExpr}】结果 ${total}（${rollsText}）· ${outcomeDetail} → ${outcome}`
+      : `【掷骰 ${normalizedExpr}】结果 ${total}（${rollsText}）`;
+
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return {
+      expr: normalizedExpr,
+      rolls,
+      total,
+      outcome,
+      outcomeDetail,
+      rollsText,
+      summaryText,
+      at: `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
+    };
+  }
+
+  function renderQuickDiceCard(online, norm) {
+    const latest = state.diceHistory[0] || null;
+    const execRoll = (expr, targetVal) => {
+      try {
+        const res = rollLocalDice(expr, targetVal);
+        state.diceExpr = res.expr;
+        state.diceHistory = [res, ...state.diceHistory].slice(0, 8);
+        renderBody();
+      } catch (err) {
+        showToast(err?.message || '掷骰失败', 'error');
+      }
+    };
+
+    const children = [
+      createEl('button', {
+        type: 'button',
+        class: 'rp-dice-head',
+        onclick: () => {
+          state.diceOpen = !state.diceOpen;
+          renderBody();
+        },
+      }, [
+        createEl('span', { class: 'rp-mod-group-left' }, [
+          createEl('span', { class: 'rp-mod-group-arrow', text: state.diceOpen ? '▼' : '▶' }),
+          createEl('span', { class: 'rp-mod-group-title', text: 'RP 罗盘' }),
+        ]),
+        createEl('span', {
+          class: 'rp-tag is-muted',
+          text: latest ? `上次 ${latest.total}` : '本地真随机',
+        }),
+      ]),
+    ];
+
+    if (state.diceOpen) {
+      const quickRow = createEl('div', { class: 'rp-dice-quick-row' }, ['1d100', '1d20', '1d6', '2d6'].map((ex) => createEl('button', {
+        type: 'button',
+        class: 'rp-btn rp-btn-soft rp-btn-sm',
+        text: ex,
+        onclick: () => execRoll(ex, state.diceTarget),
+      })));
+
+      const exprInput = createEl('input', {
+        type: 'text',
+        class: 'rp-input',
+        placeholder: '骰式，如 2d6+2',
+        value: state.diceExpr,
+        oninput: (e) => { state.diceExpr = e.target.value; },
+        onkeydown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            execRoll(state.diceExpr, state.diceTarget);
+          }
+        },
+      });
+
+      const targetInput = createEl('input', {
+        type: 'number',
+        class: 'rp-input',
+        style: 'width:76px;flex:0 0 auto;',
+        placeholder: '目标值',
+        value: state.diceTarget,
+        oninput: (e) => { state.diceTarget = e.target.value; },
+        onkeydown: (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            execRoll(state.diceExpr, state.diceTarget);
+          }
+        },
+      });
+
+      const bodyKids = [
+        quickRow,
+        createEl('div', { class: 'rp-row' }, [
+          exprInput,
+          targetInput,
+          createEl('button', {
+            type: 'button',
+            class: 'rp-btn rp-btn-primary rp-btn-sm',
+            text: '掷骰',
+            onclick: () => execRoll(state.diceExpr, state.diceTarget),
+          }),
+        ]),
+      ];
+
+      if (latest) {
+        bodyKids.push(createEl('div', { class: 'rp-dice-result' }, [
+          createEl('div', { class: 'rp-dice-result-top' }, [
+            createEl('span', { class: 'rp-dice-result-num', text: String(latest.total) }),
+            createEl('span', {
+              class: `rp-tag${latest.outcome === '成功' ? '' : ' is-muted'}`,
+              text: latest.outcome ? `${latest.outcomeDetail} · ${latest.outcome}` : latest.expr,
+            }),
+          ]),
+          createEl('div', { class: 'rp-card-hint', text: `明细：${latest.rollsText}` }),
+          createEl('div', { class: 'rp-row' }, [
+            createEl('button', {
+              type: 'button',
+              class: 'rp-btn rp-btn-soft rp-btn-sm',
+              style: 'flex:1;',
+              text: '复制结果',
+              onclick: async () => {
+                const ok = await copyCapsuleText(latest.summaryText);
+                showToast(ok ? '已复制掷骰结果' : '复制失败', ok ? 'ok' : 'error');
+              },
+            }),
+            createEl('button', {
+              type: 'button',
+              class: 'rp-btn rp-btn-primary rp-btn-sm',
+              style: 'flex:1;',
+              text: '发回对话',
+              disabled: !online || !norm.canSendChat || Boolean(state.busyAction),
+              onclick: () => {
+                runAction('send_chat_message', { text: latest.summaryText }, {
+                  successToast: '已发送掷骰结果',
+                });
+              },
+            }),
+          ]),
+        ]));
+      }
+
+      if (state.diceHistory.length > 0) {
+        bodyKids.push(createEl('div', { class: 'rp-list' }, state.diceHistory.map((h) => createEl('div', { class: 'rp-dice-hist-row' }, [
+          createEl('span', { text: `${h.at} · ${h.expr}${h.outcome ? ` · ${h.outcome}` : ''}` }),
+          createEl('span', { class: 'rp-dice-hist-num', text: String(h.total) }),
+        ]))));
+      }
+
+      children.push(createEl('div', { class: 'rp-dice-body' }, bodyKids));
+    }
+
+    return createEl('div', { class: 'rp-dice-card' }, children);
   }
 
   // ==================== Tab 2: 角色卡 ====================
@@ -3715,6 +4406,51 @@
       bindSubmitBtn,
     ]);
 
+    const lastBinding = norm.lastActiveBinding;
+    const unboundConvs = conversations.filter((c) => !bindingsMap[c.id]);
+    const quickTargetConv =
+      (selectedConvId && !bindingsMap[selectedConvId]
+        ? conversations.find((c) => c.id === selectedConvId)
+        : null)
+      || unboundConvs[0]
+      || null;
+
+    const quickResumeBarEl = lastBinding && lastBinding.cardId && lastBinding.branch
+      ? createEl('div', { class: 'rp-quick-resume-bar' }, [
+          createEl('div', { class: 'rp-quick-resume-info' }, [
+            createEl('div', {
+              class: 'rp-quick-resume-title',
+              text: `上一分支：${lastBinding.cardName || lastBinding.cardId} · ${lastBinding.branch}`,
+            }),
+            createEl('div', {
+              class: 'rp-quick-resume-sub',
+              text: quickTargetConv
+                ? `将绑定对话「${trimShort(quickTargetConv.title || '未命名对话', 18)}」`
+                : '暂无未绑定的新对话，开新窗口后点刷新列表即可',
+            }),
+          ]),
+          createEl('button', {
+            type: 'button',
+            class: 'rp-btn rp-btn-primary rp-btn-sm',
+            text: state.busyAction === 'bind_last_branch' ? '续玩中...' : '一键续玩上一分支',
+            disabled: !online || busy || !quickTargetConv,
+            onclick: () => {
+              if (!quickTargetConv) return;
+              runAction('bind_last_branch', {
+                conversationId: quickTargetConv.id,
+                conversationTitle: quickTargetConv.title || '',
+              }, {
+                successToast: (res) => {
+                  const shown = res?.data?.binding?.displayTitle
+                    || `${lastBinding.cardName || lastBinding.cardId} · ${lastBinding.branch}`;
+                  return `已续玩上一分支：${shown}`;
+                },
+              });
+            },
+          }),
+        ])
+      : null;
+
     return createEl('div', { class: 'rp-card' }, [
       createEl('div', { class: 'rp-card-head' }, [
         createEl('h3', { class: 'rp-card-title', text: '对话绑定管理' }),
@@ -3730,6 +4466,7 @@
           },
         }),
       ]),
+      quickResumeBarEl,
       boundListEl,
       formEl,
     ]);
@@ -3795,6 +4532,59 @@
         createEl('label', { class: 'rp-label', text: '主角人设' }),
         personaSelect,
       ]),
+    ]));
+
+    // 已导入角色卡与一键复制细调指令
+    const cardListEl = createEl('div', { class: 'rp-list' });
+    if (norm.cards.length === 0) {
+      cardListEl.appendChild(createEl('div', {
+        class: 'rp-empty',
+        text: online ? '暂无已导入角色卡' : '连接后显示角色卡',
+      }));
+    } else {
+      for (const c of norm.cards) {
+        const isCur = c.id === norm.activeCardId;
+        cardListEl.appendChild(createEl('div', {
+          class: `rp-list-item${isCur ? ' is-active' : ''}`,
+        }, [
+          createEl('div', {
+            class: 'rp-item-main',
+            style: 'cursor:pointer;',
+            onclick: () => {
+              if (!online || isCur || state.busyAction) return;
+              const nextBranch = c.branches?.[0]?.name || c.defaultBranch || '';
+              runAction('select_card_branch', {
+                cardId: c.id,
+                branch: nextBranch,
+                personaId: norm.activePersonaId,
+              }, {
+                successToast: `已切换至「${c.title}」`,
+              });
+            },
+          }, [
+            createEl('div', { class: 'rp-item-title', text: `${c.title}${isCur ? ' · 当前' : ''}` }),
+            createEl('div', { class: 'rp-item-meta', text: `${(c.branches || []).length} 个分支 · ${c.openingsCount || 0} 个开场白` }),
+          ]),
+          createEl('button', {
+            type: 'button',
+            class: 'rp-btn rp-btn-soft rp-btn-sm',
+            text: '复制细调指令',
+            onclick: async (e) => {
+              e.stopPropagation();
+              const ok = await copyCapsuleText(buildTuneCardPrompt(c.id));
+              showToast(ok ? `已复制「${c.title}」细调指令` : '复制失败', ok ? 'ok' : 'error');
+            },
+          }),
+        ]));
+      }
+    }
+
+    container.appendChild(createEl('div', { class: 'rp-card' }, [
+      createEl('div', { class: 'rp-card-head' }, [
+        createEl('h3', { class: 'rp-card-title', text: '已导入角色卡' }),
+        createEl('span', { class: 'rp-card-hint', text: `${norm.cards.length} 张` }),
+      ]),
+      cardListEl,
     ]));
 
     // 存档分支
@@ -3995,7 +4785,7 @@
     const importInput = createEl('input', {
       type: 'text',
       class: 'rp-input',
-      placeholder: '粘贴 PNG / JSON 角色卡路径',
+      placeholder: '粘贴角色卡文件路径',
       value: state.importCardPath,
       oninput: (e) => { state.importCardPath = e.target.value; },
     });
@@ -4009,7 +4799,7 @@
         const cardPath = state.importCardPath.trim();
         const text = cardPath
           ? `请导入角色卡「${cardPath}」并完成解析与开局建档。`
-          : '请引导我导入一张新的 PNG 或 JSON 角色卡并完成建档。';
+          : '请引导我导入一张新的角色卡并完成建档。';
         const ack = await runAction('send_chat_message', { text }, {
           successToast: '已发送导入指令',
         });
@@ -4020,11 +4810,22 @@
       },
     });
 
+    const copyImportTuneBtn = createEl('button', {
+      type: 'button',
+      class: 'rp-btn rp-btn-soft rp-btn-sm rp-btn-full',
+      text: '复制导入并细调指令',
+      onclick: async () => {
+        const ok = await copyCapsuleText(buildImportAndTunePrompt(state.importCardPath));
+        showToast(ok ? '已复制导入并细调指令' : '复制失败', ok ? 'ok' : 'error');
+      },
+    });
+
     container.appendChild(createEl('div', { class: 'rp-card' }, [
       createEl('div', { class: 'rp-card-head' }, [
         createEl('h3', { class: 'rp-card-title', text: '导入角色卡' }),
       ]),
       createEl('div', { class: 'rp-row' }, [importInput, importBtn]),
+      copyImportTuneBtn,
     ]));
   }
 
@@ -4085,15 +4886,17 @@
         showToast('文件格式不正确', 'error');
         return;
       }
-      const norm = normalizeState(state.latestState);
       const baseName = file.name.replace(/\.json$/i, '');
-      runAction('import_preset', {
+      runAction('import_preset_to_modules', {
         name: baseName,
         jsonData: text,
-        activate: true,
-        cardId: norm.activeCardId,
       }, {
-        successToast: `已导入「${baseName}」`,
+        successToast: (res) => {
+          if (res?.data?.folderName) {
+            state.expandedModuleGroups.add(res.data.folderName);
+          }
+          return `已导入 ${res?.data?.importedCount || 0} 项写作模块`;
+        },
       });
     };
     reader.onerror = () => {
@@ -4104,316 +4907,386 @@
 
   function renderWritingTab(container, norm) {
     const online = Boolean(state.bridgeWin);
-    const isPackMode = norm.writing.mode === 'pack_39';
+    const busy = Boolean(state.busyAction);
+    const wm = norm.writingModules || { groups: [], stats: { total: 0, enabledCount: 0, activeStyleTitle: '' } };
+    const groups = Array.isArray(wm.groups) ? wm.groups : [];
+    const stats = wm.stats || { total: 0, enabledCount: 0, activeStyleTitle: '' };
 
-    const modeSeg = createEl('div', { class: 'rp-segment', role: 'radiogroup', 'aria-label': '预设模式' }, [
+    const scopeSeg = createEl('div', { class: 'rp-segment', role: 'radiogroup', 'aria-label': '生效范围' }, [
+      { id: 'branch', label: '当前分支' },
+      { id: 'card', label: '当前角色卡' },
+      { id: 'global', label: '全部通用' },
+    ].map((sc) => createEl('button', {
+      type: 'button',
+      class: `rp-seg-btn${state.moduleScope === sc.id ? ' is-active' : ''}`,
+      text: sc.label,
+      onclick: () => {
+        if (state.moduleScope === sc.id) return;
+        state.moduleScope = sc.id;
+        state.moduleResetConfirm = false;
+        renderBody();
+      },
+    })));
+
+    const groupListEl = createEl('div', { class: 'rp-mod-group-list' });
+
+    const renderGroups = () => {
+      clearNode(groupListEl);
+      if (!online && groups.length === 0) {
+        groupListEl.appendChild(createEl('div', { class: 'rp-empty', text: '连接后显示写作模块' }));
+        return;
+      }
+      const q = state.moduleQuery.trim().toLowerCase();
+      const onlyOn = Boolean(state.moduleOnlyEnabled);
+      let renderedCount = 0;
+
+      for (const grp of groups) {
+        const filtered = (grp.items || []).filter((item) => {
+          if (onlyOn && !item.enabled) return false;
+          if (!q) return true;
+          return String(item.title || '').toLowerCase().includes(q)
+            || String(grp.label || '').toLowerCase().includes(q);
+        });
+        if ((q || onlyOn) && filtered.length === 0) continue;
+
+        renderedCount += 1;
+        const expanded = Boolean(q || onlyOn || state.expandedModuleGroups.has(grp.key));
+
+        const headBtn = createEl('button', {
+          type: 'button',
+          class: 'rp-mod-group-head',
+          onclick: () => {
+            if (state.expandedModuleGroups.has(grp.key)) {
+              state.expandedModuleGroups.delete(grp.key);
+            } else {
+              state.expandedModuleGroups.add(grp.key);
+            }
+            renderGroups();
+          },
+        }, [
+          createEl('span', { class: 'rp-mod-group-left' }, [
+            createEl('span', { class: 'rp-mod-group-arrow', text: expanded ? '▼' : '▶' }),
+            createEl('span', { class: 'rp-mod-group-title', text: grp.label }),
+          ]),
+          createEl('span', {
+            class: `rp-tag${grp.enabledCount > 0 ? '' : ' is-muted'}`,
+            text: `已开 ${grp.enabledCount} / ${grp.totalCount}`,
+          }),
+        ]);
+
+        const cardChildren = [headBtn];
+        if (expanded) {
+          const itemList = createEl('div', { class: 'rp-mod-item-list' });
+          for (const item of filtered) {
+            const displayTitle = formatModuleDisplayTitle(item.title);
+            const isPreviewOpen = state.previewModuleId === item.id;
+            const cachedDetail = state.previewModuleCache[item.id];
+            const isRenaming = state.renamingModuleId === item.id;
+
+            const togglePreview = async () => {
+              if (state.previewModuleId === item.id) {
+                state.previewModuleId = '';
+                state.renamingModuleId = '';
+                state.renamingModuleDraft = '';
+                renderGroups();
+                return;
+              }
+              state.previewModuleId = item.id;
+              state.renamingModuleId = '';
+              state.renamingModuleDraft = '';
+              renderGroups();
+              if (!state.previewModuleCache[item.id] && online) {
+                state.previewModuleLoadingId = item.id;
+                renderGroups();
+                try {
+                  const ack = await sendBridgeAction('get_writing_module_detail', { moduleId: item.id });
+                  if (ack?.data) {
+                    state.previewModuleCache[item.id] = ack.data;
+                  }
+                } catch (err) {
+                  showToast(err?.message || '读取原文失败', 'error');
+                } finally {
+                  if (state.previewModuleLoadingId === item.id) state.previewModuleLoadingId = '';
+                  renderGroups();
+                }
+              }
+            };
+
+            const wrapChildren = [
+              createEl('div', { class: `rp-mod-item-row${item.enabled ? ' is-on' : ''}` }, [
+                createEl('button', {
+                  type: 'button',
+                  class: `rp-mod-mini-toggle${item.singleKey ? ' is-single' : ''}${item.enabled ? ' is-on' : ''}`,
+                  role: 'switch',
+                  'aria-checked': item.enabled ? 'true' : 'false',
+                  'aria-label': displayTitle,
+                  disabled: !online || busy,
+                  text: item.enabled ? '✓' : '',
+                  onclick: (e) => {
+                    e.stopPropagation();
+                    const nextVal = !item.enabled;
+                    runAction('toggle_writing_module', {
+                      scope: state.moduleScope,
+                      cardId: norm.activeCardId,
+                      branch: norm.activeBranch,
+                      moduleId: item.id,
+                      enabled: nextVal,
+                    }, {
+                      successToast: `「${trimShort(displayTitle, 12)}」已${nextVal ? '开启' : '关闭'}`,
+                    });
+                  },
+                }),
+                createEl('button', {
+                  type: 'button',
+                  class: 'rp-mod-name-btn',
+                  text: displayTitle,
+                  onclick: togglePreview,
+                }),
+                createEl('button', {
+                  type: 'button',
+                  class: 'rp-btn rp-btn-soft rp-btn-sm',
+                  style: 'min-height:26px;padding:0 8px;font-size:11px;',
+                  text: isPreviewOpen ? '收起' : '查看',
+                  onclick: togglePreview,
+                }),
+              ]),
+            ];
+
+            if (isPreviewOpen) {
+              const saveRename = async () => {
+                const nextTitle = String(state.renamingModuleDraft || '').trim();
+                if (!nextTitle) {
+                  showToast('请输入新名称', 'error');
+                  return;
+                }
+                const ack = await runAction('rename_writing_module', {
+                  moduleId: item.id,
+                  title: nextTitle,
+                }, {
+                  successToast: '已更新模块名称',
+                });
+                if (ack) {
+                  if (state.previewModuleCache[item.id]) {
+                    state.previewModuleCache[item.id].title = ack?.data?.title || nextTitle;
+                  }
+                  state.renamingModuleId = '';
+                  state.renamingModuleDraft = '';
+                  renderBody();
+                }
+              };
+
+              const previewKids = [
+                createEl('div', { class: 'rp-mod-preview-head' }, [
+                  createEl('span', { class: 'rp-mod-preview-title', text: displayTitle }),
+                  createEl('div', { class: 'rp-bind-btns' }, [
+                    !isRenaming
+                      ? createEl('button', {
+                          type: 'button',
+                          class: 'rp-btn rp-btn-soft rp-btn-sm',
+                          text: '自定义改名',
+                          disabled: !online || busy,
+                          onclick: () => {
+                            state.renamingModuleId = item.id;
+                            state.renamingModuleDraft = displayTitle;
+                            renderGroups();
+                          },
+                        })
+                      : null,
+                    createEl('button', {
+                      type: 'button',
+                      class: 'rp-btn rp-btn-soft rp-btn-sm',
+                      text: '收起',
+                      onclick: () => {
+                        state.previewModuleId = '';
+                        state.renamingModuleId = '';
+                        state.renamingModuleDraft = '';
+                        renderGroups();
+                      },
+                    }),
+                  ]),
+                ]),
+              ];
+
+              if (isRenaming) {
+                previewKids.push(createEl('div', { class: 'rp-bind-rename-row' }, [
+                  createEl('input', {
+                    type: 'text',
+                    class: 'rp-input',
+                    placeholder: '输入新名称',
+                    value: state.renamingModuleDraft,
+                    disabled: !online || busy,
+                    oninput: (e) => { state.renamingModuleDraft = e.target.value; },
+                    onkeydown: (e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        saveRename();
+                      } else if (e.key === 'Escape') {
+                        state.renamingModuleId = '';
+                        state.renamingModuleDraft = '';
+                        renderGroups();
+                      }
+                    },
+                  }),
+                  createEl('button', {
+                    type: 'button',
+                    class: 'rp-btn rp-btn-primary rp-btn-sm',
+                    text: '保存名称',
+                    disabled: !online || busy,
+                    onclick: saveRename,
+                  }),
+                  createEl('button', {
+                    type: 'button',
+                    class: 'rp-btn rp-btn-soft rp-btn-sm',
+                    text: '取消',
+                    onclick: () => {
+                      state.renamingModuleId = '';
+                      state.renamingModuleDraft = '';
+                      renderGroups();
+                    },
+                  }),
+                ]));
+              }
+
+              previewKids.push(createEl('div', {
+                class: 'rp-mod-preview-body',
+                text: cachedDetail
+                  ? (cachedDetail.body || '（空白内容）')
+                  : (state.previewModuleLoadingId === item.id ? '正在读取原文...' : '连接后可查看完整原文'),
+              }));
+
+              wrapChildren.push(createEl('div', { class: 'rp-mod-preview-card' }, previewKids));
+            }
+
+            itemList.appendChild(createEl('div', { class: 'rp-mod-item-wrap' }, wrapChildren));
+          }
+          cardChildren.push(itemList);
+        }
+
+        groupListEl.appendChild(createEl('div', { class: 'rp-mod-group' }, cardChildren));
+      }
+
+      if (renderedCount === 0) {
+        groupListEl.appendChild(createEl('div', {
+          class: 'rp-empty',
+          text: groups.length === 0 ? '暂无写作模块' : '无匹配的写作模块',
+        }));
+      }
+    };
+
+    const searchInput = createEl('input', {
+      type: 'search',
+      class: 'rp-input',
+      placeholder: '搜索写作模块...',
+      value: state.moduleQuery,
+      oninput: (e) => {
+        state.moduleQuery = e.target.value;
+        renderGroups();
+      },
+    });
+
+    const onlyOnBtn = createEl('button', {
+      type: 'button',
+      class: `rp-btn rp-btn-sm${state.moduleOnlyEnabled ? ' rp-btn-active' : ' rp-btn-soft'}`,
+      text: '只看已开启',
+      onclick: () => {
+        state.moduleOnlyEnabled = !state.moduleOnlyEnabled;
+        onlyOnBtn.className = `rp-btn rp-btn-sm${state.moduleOnlyEnabled ? ' rp-btn-active' : ' rp-btn-soft'}`;
+        renderGroups();
+      },
+    });
+
+    const scopeNames = { branch: '当前分支', card: '当前角色卡', global: '全部通用' };
+    const confirmBarEl = state.moduleResetConfirm
+      ? createEl('div', { class: 'rp-mod-confirm' }, [
+          createEl('span', { text: `恢复${scopeNames[state.moduleScope] || '当前'}默认勾选？` }),
+          createEl('div', { class: 'rp-mod-confirm-btns' }, [
+            createEl('button', {
+              type: 'button',
+              class: 'rp-btn rp-btn-soft rp-btn-sm',
+              text: '取消',
+              onclick: () => {
+                state.moduleResetConfirm = false;
+                renderBody();
+              },
+            }),
+            createEl('button', {
+              type: 'button',
+              class: 'rp-btn rp-btn-primary rp-btn-sm',
+              text: '确认恢复',
+              disabled: !online || busy,
+              onclick: async () => {
+                const ack = await runAction('reset_writing_modules', {
+                  scope: state.moduleScope,
+                  cardId: norm.activeCardId,
+                  branch: norm.activeBranch,
+                }, {
+                  successToast: '已恢复默认勾选',
+                });
+                if (ack) {
+                  state.moduleResetConfirm = false;
+                  renderBody();
+                }
+              },
+            }),
+          ]),
+        ])
+      : null;
+
+    const actionsRow = createEl('div', { class: 'rp-mod-actions' }, [
       createEl('button', {
         type: 'button',
-        class: `rp-seg-btn${!isPackMode ? ' is-active' : ''}`,
-        text: '酒馆预设',
-        disabled: !online || Boolean(state.busyAction),
+        class: 'rp-btn rp-btn-soft rp-btn-sm',
+        text: state.busyAction === 'list_writing_modules' ? '刷新中...' : '刷新模块',
+        disabled: !online || busy,
         onclick: () => {
-          if (!isPackMode) return;
-          runAction('set_writing_mode', {
-            scope: 'global',
+          runAction('list_writing_modules', {
             cardId: norm.activeCardId,
             branch: norm.activeBranch,
-            mode: 'st_preset',
-            addonStyleId: norm.writing.addonStyleId,
           }, {
-            successToast: '已切换为酒馆预设',
+            successToast: '已刷新写作模块',
           });
         },
       }),
       createEl('button', {
         type: 'button',
-        class: `rp-seg-btn${isPackMode ? ' is-active' : ''}`,
-        text: '配置包',
-        disabled: !online || Boolean(state.busyAction),
+        class: 'rp-btn rp-btn-soft rp-btn-sm',
+        text: '恢复默认',
+        disabled: !online || busy,
         onclick: () => {
-          if (isPackMode) return;
-          runAction('set_writing_mode', {
-            scope: 'global',
-            cardId: norm.activeCardId,
-            branch: norm.activeBranch,
-            mode: 'pack_39',
-            styleId: norm.writing.styleId,
-          }, {
-            successToast: '已切换为配置包',
-          });
+          state.moduleResetConfirm = !state.moduleResetConfirm;
+          renderBody();
+        },
+      }),
+      createEl('button', {
+        type: 'button',
+        class: 'rp-btn rp-btn-soft rp-btn-sm',
+        text: '导入酒馆预设',
+        disabled: !online || busy,
+        onclick: () => {
+          if (fileInputEl) fileInputEl.click();
         },
       }),
     ]);
 
-    container.appendChild(createEl('div', { class: 'rp-card' }, [modeSeg]));
+    const statRow = createEl('div', { class: 'rp-mod-stat' }, [
+      createEl('span', { text: `已开启 ${stats.enabledCount || 0} / ${stats.total || 0} 项` }),
+      createEl('span', { text: stats.activeStyleTitle ? `文风：${formatModuleDisplayTitle(stats.activeStyleTitle)}` : '未选文风' }),
+    ]);
 
-    if (!isPackMode) {
-      const activePresetId = norm.activePresetId;
-      const cachedDetail = activePresetId ? state.presetDetailCache[activePresetId] : null;
-      if (online && activePresetId && !cachedDetail && state.presetLoadingId !== activePresetId) {
-        setTimeout(() => loadPresetDetail(activePresetId, false), 0);
-      }
+    container.appendChild(createEl('div', { class: 'rp-card' }, [
+      scopeSeg,
+      createEl('div', { class: 'rp-row' }, [searchInput, onlyOnBtn]),
+      actionsRow,
+      confirmBarEl,
+      statRow,
+      createEl('div', {
+        class: 'rp-mod-hint',
+        text: '点左侧勾选切开关，点名称可看原文并改名；修改正文请开新窗口让 AI 编辑后点刷新',
+      }),
+    ]));
 
-      const presetSelect = createEl('select', {
-        class: 'rp-select',
-        disabled: !online || norm.presets.length === 0 || Boolean(state.busyAction),
-        onchange: async (e) => {
-          const nextId = e.target.value;
-          const ack = await runAction('select_preset', {
-            presetId: nextId,
-            cardId: norm.activeCardId,
-          }, {
-            successToast: '已切换预设',
-          });
-          if (ack) {
-            loadPresetDetail(nextId, true);
-          }
-        },
-      }, norm.presets.length > 0
-        ? norm.presets.map((p) => {
-            const suffix = p.enabledPrompts !== null && p.totalPrompts !== null
-              ? ` (${p.enabledPrompts}/${p.totalPrompts})`
-              : '';
-            return createEl('option', {
-              value: p.id,
-              text: `${p.name}${suffix}`,
-              selected: p.id === activePresetId ? 'selected' : null,
-            });
-          })
-        : [createEl('option', { value: '', text: online ? '暂无预设' : '未连接' })]);
-
-      const importBtn = createEl('button', {
-        type: 'button',
-        class: 'rp-btn rp-btn-soft rp-btn-sm',
-        text: '导入预设',
-        disabled: !online || Boolean(state.busyAction),
-        onclick: () => {
-          if (fileInputEl) fileInputEl.click();
-        },
-      });
-
-      const promptListWrap = createEl('div', { class: 'rp-prompt-scroll' });
-
-      const renderPromptList = () => {
-        clearNode(promptListWrap);
-        if (!online) {
-          promptListWrap.appendChild(createEl('div', { class: 'rp-empty', text: '连接后显示预设条目' }));
-          return;
-        }
-        if (state.presetLoadingId === activePresetId && !cachedDetail) {
-          promptListWrap.appendChild(createEl('div', { class: 'rp-empty', text: '正在加载条目...' }));
-          return;
-        }
-        const prompts = cachedDetail ? cachedDetail.prompts : [];
-        const q = state.presetPromptQuery.trim().toLowerCase();
-        const filtered = prompts.filter((item) => {
-          if (state.presetOnlyEnabled && !item.enabled) return false;
-          if (!q) return true;
-          return item.name.toLowerCase().includes(q)
-            || item.identifier.toLowerCase().includes(q)
-            || item.role.toLowerCase().includes(q)
-            || item.preview.toLowerCase().includes(q);
-        });
-        if (filtered.length === 0) {
-          promptListWrap.appendChild(createEl('div', {
-            class: 'rp-empty',
-            text: prompts.length === 0 ? '暂无预设条目' : '无匹配条目',
-          }));
-          return;
-        }
-        for (const item of filtered) {
-          const disabled = !online || Boolean(state.busyAction);
-          promptListWrap.appendChild(createEl('div', {
-            class: `rp-switch-row${disabled ? ' is-disabled' : ''}`,
-            role: 'switch',
-            'aria-checked': item.enabled ? 'true' : 'false',
-            onclick: async () => {
-              if (disabled) return;
-              const nextEnabled = !item.enabled;
-              const ack = await runAction('toggle_preset_prompt', {
-                presetId: activePresetId,
-                identifier: item.identifier,
-                enabled: nextEnabled,
-                cardId: norm.activeCardId,
-              }, {
-                successToast: `「${trimShort(item.name, 14)}」已${nextEnabled ? '启用' : '关闭'}`,
-              });
-              if (ack) {
-                item.enabled = nextEnabled;
-                renderBody();
-              }
-            },
-          }, [
-            createEl('div', { class: 'rp-switch-info' }, [
-              createEl('div', { class: 'rp-switch-title-line' }, [
-                createEl('span', { class: 'rp-switch-name', text: item.name }),
-                item.role ? createEl('span', { class: 'rp-tag is-muted', text: item.role }) : null,
-                item.marker ? createEl('span', { class: 'rp-tag is-muted', text: '占位' }) : null,
-              ]),
-              item.preview ? createEl('div', { class: 'rp-switch-desc rp-preview-clamp', text: item.preview }) : null,
-            ]),
-            createEl('div', { class: `rp-toggle${item.enabled ? ' is-on' : ''}`, 'aria-hidden': 'true' }),
-          ]));
-        }
-      };
-
-      const promptSearch = createEl('input', {
-        type: 'search',
-        class: 'rp-input',
-        placeholder: '搜索条目...',
-        value: state.presetPromptQuery,
-        oninput: (e) => {
-          state.presetPromptQuery = e.target.value;
-          renderPromptList();
-        },
-      });
-
-      const onlyEnabledBtn = createEl('button', {
-        type: 'button',
-        class: `rp-btn rp-btn-sm${state.presetOnlyEnabled ? ' rp-btn-active' : ' rp-btn-soft'}`,
-        text: '仅看已启用',
-        onclick: () => {
-          state.presetOnlyEnabled = !state.presetOnlyEnabled;
-          onlyEnabledBtn.className = `rp-btn rp-btn-sm${state.presetOnlyEnabled ? ' rp-btn-active' : ' rp-btn-soft'}`;
-          renderPromptList();
-        },
-      });
-
-      renderPromptList();
-
-      const countHint = cachedDetail
-        ? `${cachedDetail.prompts.filter((x) => x.enabled).length} / ${cachedDetail.prompts.length}`
-        : '';
-
-      container.appendChild(createEl('div', { class: 'rp-card' }, [
-        createEl('div', { class: 'rp-card-head' }, [
-          createEl('h3', { class: 'rp-card-title', text: '酒馆预设' }),
-          countHint ? createEl('span', { class: 'rp-card-hint', text: countHint }) : null,
-        ]),
-        createEl('div', { class: 'rp-row' }, [presetSelect, importBtn]),
-        createEl('div', { class: 'rp-row' }, [promptSearch, onlyEnabledBtn]),
-        promptListWrap,
-      ]));
-
-      // 叠加文风
-      const overlaySelect = createEl('select', {
-        class: 'rp-select',
-        disabled: !online || Boolean(state.busyAction),
-        onchange: (e) => {
-          const nextAddon = e.target.value;
-          runAction('set_writing_mode', {
-            scope: 'global',
-            cardId: norm.activeCardId,
-            branch: norm.activeBranch,
-            mode: 'st_preset',
-            addonStyleId: nextAddon,
-          }, {
-            successToast: nextAddon ? `已叠加文风 #${nextAddon}` : '已取消叠加文风',
-          });
-        },
-      }, [
-        createEl('option', {
-          value: '',
-          text: '无',
-          selected: !norm.writing.addonStyleId ? 'selected' : null,
-        }),
-        ...norm.styles39.map((s) => createEl('option', {
-          value: s.code || s.id,
-          text: `${s.code ? `${s.code} · ` : ''}${s.name}${s.category ? `（${s.category}）` : ''}`,
-          selected: (s.code === norm.writing.addonStyleId || s.id === norm.writing.addonStyleId) ? 'selected' : null,
-        })),
-      ]);
-
-      container.appendChild(createEl('div', { class: 'rp-card' }, [
-        createEl('div', { class: 'rp-card-head' }, [
-          createEl('h3', { class: 'rp-card-title', text: '叠加文风' }),
-        ]),
-        overlaySelect,
-      ]));
-    } else {
-      const styleGridWrap = createEl('div', { class: 'rp-style-grid' });
-      const renderStyleGrid = () => {
-        clearNode(styleGridWrap);
-        const q = state.styleQuery.trim().toLowerCase();
-        const filtered = norm.styles39.filter((s) => {
-          if (!q) return true;
-          return s.name.toLowerCase().includes(q)
-            || s.code.toLowerCase().includes(q)
-            || s.category.toLowerCase().includes(q)
-            || s.worldview.toLowerCase().includes(q)
-            || s.vibe.toLowerCase().includes(q);
-        });
-        if (filtered.length === 0) {
-          styleGridWrap.style.display = 'block';
-          styleGridWrap.appendChild(createEl('div', {
-            class: 'rp-empty',
-            text: norm.styles39.length === 0
-              ? (online ? '暂无文风列表' : '连接后显示文风列表')
-              : '无匹配文风',
-          }));
-          return;
-        }
-        styleGridWrap.style.display = 'grid';
-        for (const s of filtered) {
-          const active = s.code === norm.writing.styleId || s.id === norm.writing.styleId || s.name === norm.writing.styleId;
-          styleGridWrap.appendChild(createEl('button', {
-            type: 'button',
-            class: `rp-style-chip${active ? ' is-active' : ''}`,
-            disabled: !online || Boolean(state.busyAction),
-            onclick: () => {
-              runAction('set_writing_mode', {
-                scope: 'global',
-                cardId: norm.activeCardId,
-                branch: norm.activeBranch,
-                mode: 'pack_39',
-                styleId: s.code || s.id,
-              }, {
-                successToast: `已选用「${s.name}」`,
-              });
-            },
-          }, [
-            createEl('span', { class: 'rp-style-name', text: `${s.code ? `${s.code} · ` : ''}${s.name}` }),
-            createEl('span', { class: 'rp-style-cat', text: s.vibe || s.category || (active ? '已选中' : '') }),
-          ]));
-        }
-      };
-
-      const styleSearch = createEl('input', {
-        type: 'search',
-        class: 'rp-input',
-        placeholder: '搜索文风...',
-        value: state.styleQuery,
-        oninput: (e) => {
-          state.styleQuery = e.target.value;
-          renderStyleGrid();
-        },
-      });
-
-      const clearBtn = createEl('button', {
-        type: 'button',
-        class: 'rp-btn rp-btn-soft rp-btn-sm',
-        text: '清除',
-        disabled: !online || !norm.writing.styleId || Boolean(state.busyAction),
-        onclick: () => {
-          runAction('set_writing_mode', {
-            scope: 'global',
-            cardId: norm.activeCardId,
-            branch: norm.activeBranch,
-            mode: 'pack_39',
-            styleId: '',
-          }, {
-            successToast: '已清除文风选择',
-          });
-        },
-      });
-
-      renderStyleGrid();
-
-      container.appendChild(createEl('div', { class: 'rp-card' }, [
-        createEl('div', { class: 'rp-row' }, [styleSearch, clearBtn]),
-        styleGridWrap,
-      ]));
-    }
+    renderGroups();
+    container.appendChild(groupListEl);
   }
 
   // ==================== Tab 4: 扩展 ====================
@@ -4497,10 +5370,10 @@
     container.appendChild(createEl('div', { class: 'rp-card' }, igsCardChildren));
 
     const extEntries = [
-      { name: 'igs-stage', info: norm.extensions.igsStage || p.igsStage },
-      { name: 'trpg-table', info: norm.extensions.trpgTable || p.trpgTable },
-      { name: 'qingyi-db', info: norm.extensions.qingyiDb || p.qingyiDb || norm.extensions.shujukuAgy || p.shujukuAgy || norm.extensions.shujuku || p.shujuku },
-      { name: 'oat-cream', info: norm.extensions.oatCream || p.oatCream },
+      { name: '演出舞台', info: norm.extensions.igsStage || p.igsStage },
+      { name: 'RP 罗盘', info: norm.extensions.actionPanel || p.actionPanel || norm.extensions.trpgTable || p.trpgTable },
+      { name: '轻忆数据库', info: norm.extensions.qingyiDb || p.qingyiDb || norm.extensions.shujukuAgy || p.shujukuAgy || norm.extensions.shujuku || p.shujuku },
+      { name: '界面配色', info: norm.extensions.oatCream || p.oatCream },
     ];
 
     container.appendChild(createEl('div', { class: 'rp-card' }, [
@@ -5716,8 +6589,8 @@
   });
 
   if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('打开 / 关闭 RP 中控', toggleOverlay);
-    GM_registerMenuCommand('刷新 RP 中控状态', () => {
+    GM_registerMenuCommand('打开 / 关闭 RP 月台', toggleOverlay);
+    GM_registerMenuCommand('刷新 RP 月台状态', () => {
       registerWithQrDock();
       if (state.bridgeWin) {
         runAction('refresh', {}, { successToast: '已刷新' });

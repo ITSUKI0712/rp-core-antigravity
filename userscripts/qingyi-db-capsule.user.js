@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         轻忆数据库胶囊
 // @namespace    rp-studio-qingyi-db-capsule
-// @version      0.2.1
-// @description  Antigravity 网页端轻忆数据库浮层，接入底部胶囊栏查看编辑表格、切换读取方式、调整表结构与设置记账频率。
+// @version      0.4.0
+// @description  Antigravity 网页端轻忆数据库浮层，接入底部胶囊栏查看编辑表格、查看本轮读取透视、管理模板与大表归档及数据维护。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/qingyi-db-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/qingyi-db-capsule.user.js
@@ -34,6 +34,7 @@
 
   const TABS = [
     { id: 'tables', label: '表格' },
+    { id: 'inspect', label: '透视' },
     { id: 'templates', label: '模板' },
     { id: 'settings', label: '设置' },
   ];
@@ -250,11 +251,13 @@
     confirmDeleteKey: '',
     confirmDeleteColIdx: -1,
     confirmTemplateId: '',
-    confirmTemplateTimer: null,
     pendingImportKind: '', // 'template' | 'archive'
     customIntervalInput: '',
-    exportingMode: '', // 'with_data' | 'template_only'
-    lastExportResult: null,
+    archiveThresholdInput: '',
+    confirmClearMemory: false,
+    confirmResetTables: false,
+    inspectData: null,
+    inspectLoading: false,
     schemaEditor: null, // { mode: 'create'|'edit', sheetKey, name, recallTier, columns: [{ oldIndex, name }], note, initNode, insertNode, updateNode, deleteNode, confirmDelete }
   };
 
@@ -276,6 +279,7 @@
   let themeBtnEl = null;
   let themeDotEl = null;
   let themePopoverEl = null;
+  let quickBarEl = null;
   let tabBarEl = null;
   let bodyEl = null;
   let footerEl = null;
@@ -454,6 +458,9 @@
     delete_sheet: '删表前备份',
     before_create_sheet: '建表前备份',
     create_sheet: '建表前备份',
+    before_clear_memory: '清空记忆前',
+    before_reset_tables: '重置表格前',
+    action_panel_outcome: 'RP 罗盘结算前',
     manual_update: '手动修改前',
     manual_edit: '手动修改前',
     cell_edit: '手动修改前',
@@ -574,6 +581,30 @@
     const turnCounter = Number(
       prefs.turnsSinceUpdate ?? r.turnsSinceUpdate ?? r.turnsSinceLastFill ?? r.pendingTurns ?? r.turnCount ?? 0,
     ) || 0;
+    const rawLayers = Math.floor(Number(prefs.styleAnchorLayers ?? 1));
+    const styleAnchorLayers = Number.isFinite(rawLayers) && rawLayers >= 1 && rawLayers <= 5 ? rawLayers : 1;
+    const styleAnchorEnabled = prefs.styleAnchorEnabled !== false;
+    const forceRecallNextTurn = Boolean(prefs.forceRecallNextTurn);
+    const lifeEngineEnabled = Boolean(prefs.lifeEngineEnabled);
+    const rawThreshold = Math.floor(Number(prefs.archiveRowThreshold ?? 50));
+    const archiveRowThreshold = Number.isFinite(rawThreshold) ? Math.max(20, Math.min(200, rawThreshold)) : 50;
+    const recallMode = ['archivist_only', 'hybrid_plus_archivist', 'hybrid_only'].includes(prefs.recallMode)
+      ? prefs.recallMode
+      : 'archivist_only';
+    const archiveSummary = isPlainObject(r.archiveSummary)
+      ? {
+          volumeCount: Number(r.archiveSummary.volumeCount || 0),
+          archivedRows: Number(r.archiveSummary.archivedRows || 0),
+          volumes: Array.isArray(r.archiveSummary.volumes) ? r.archiveSummary.volumes : [],
+        }
+      : { volumeCount: 0, archivedRows: 0, volumes: [] };
+    const rawInspect = isPlainObject(r.turnInspect) ? r.turnInspect : (isPlainObject(state.inspectData) ? state.inspectData : null);
+    const turnInspect = rawInspect
+      ? {
+          latest: isPlainObject(rawInspect.latest) ? rawInspect.latest : null,
+          entries: Array.isArray(rawInspect.entries) ? rawInspect.entries : [],
+        }
+      : { latest: null, entries: [] };
 
     return {
       sessions,
@@ -589,7 +620,17 @@
       templates,
       activeTemplateId,
       snapshots,
-      prefs,
+      prefs: {
+        ...prefs,
+        styleAnchorEnabled,
+        styleAnchorLayers,
+        forceRecallNextTurn,
+        lifeEngineEnabled,
+        archiveRowThreshold,
+        recallMode,
+      },
+      archiveSummary,
+      turnInspect,
       updateInterval,
       turnCounter,
       updatedAt: activeSessionObj.updatedAt || r.updatedAt || r.updated_at || r.snapshot?.updated_at || '',
@@ -897,6 +938,7 @@
       disconnectBannerEl.classList.toggle('is-hidden', online);
     }
     renderLegacyMigrateBanner();
+    renderQuickBar();
     updateFabVisibility();
     if (footerEl) renderFooter();
   }
@@ -921,6 +963,8 @@
       pingBridgeFrames();
     } else if (!state.latestState) {
       runAction('get_state', {}, { allowConcurrent: true, silentRender: true });
+    } else if (state.activeTab === 'inspect') {
+      refreshInspectData(true);
     }
   }
 
@@ -929,6 +973,7 @@
     closeThemePopover();
     state.confirmDeleteKey = '';
     state.confirmDeleteColIdx = -1;
+    state.confirmTemplateId = '';
     state.open = false;
     backdropEl.classList.remove('is-open');
     updateFabVisibility();
@@ -2350,6 +2395,201 @@
         border-radius: 11px;
         font-size: 12.5px;
       }
+
+      /* 顶栏快捷操作条 */
+      .qy-quickbar {
+        flex-shrink: 0;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+        padding: 8px 14px 4px;
+        background: var(--bg-page);
+      }
+
+      .qy-quick-btn {
+        appearance: none;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-card);
+        color: var(--fg-primary);
+        min-height: 34px;
+        padding: 0 10px;
+        border-radius: 10px;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+
+      .qy-quick-btn:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--fg-strong);
+      }
+
+      .qy-quick-btn.is-active {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-fg);
+      }
+
+      .qy-quick-btn.is-active:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+
+      .qy-quick-btn:disabled {
+        opacity: 0.48;
+        cursor: not-allowed;
+      }
+
+      /* 透视页签 */
+      .qy-inspect-hero {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 11px;
+        background: var(--accent-soft);
+        border: 1px solid var(--border);
+      }
+
+      .qy-inspect-hero-label {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg-primary);
+      }
+
+      .qy-inspect-hero-num {
+        font-size: 17px;
+        font-weight: 700;
+        color: var(--fg-strong);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .qy-inspect-meta {
+        font-size: 12px;
+        color: var(--fg-secondary);
+        line-height: 1.5;
+      }
+
+      .qy-inspect-details {
+        border: 1px solid var(--border);
+        border-radius: 11px;
+        background: var(--bg-soft);
+        padding: 8px 10px;
+      }
+
+      .qy-inspect-details summary {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg-strong);
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .qy-inspect-prompt {
+        margin-top: 8px;
+        padding: 9px 10px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        font-size: 12px;
+        line-height: 1.55;
+        color: var(--fg-primary);
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 240px;
+        overflow-y: auto;
+      }
+
+      /* 设置页偏好开关行 */
+      .qy-pref-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 9px 0;
+        border-bottom: 1px dashed var(--border);
+      }
+
+      .qy-pref-row:last-child {
+        border-bottom: none;
+        padding-bottom: 2px;
+      }
+
+      .qy-pref-info {
+        min-width: 0;
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .qy-pref-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg-strong);
+      }
+
+      .qy-pref-desc {
+        font-size: 11.5px;
+        color: var(--fg-secondary);
+        line-height: 1.4;
+      }
+
+      .qy-switch-pill {
+        position: relative;
+        appearance: none;
+        border: none;
+        width: 42px;
+        height: 24px;
+        border-radius: 999px;
+        background: var(--bg-hover-strong);
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background 0.16s ease;
+      }
+
+      .qy-switch-pill::after {
+        content: "";
+        position: absolute;
+        top: 3px;
+        left: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: #ffffff;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+        transition: transform 0.16s ease;
+      }
+
+      .qy-switch-pill.is-on {
+        background: var(--accent);
+      }
+
+      .qy-switch-pill.is-on::after {
+        transform: translateX(18px);
+      }
+
+      .qy-switch-pill:disabled {
+        opacity: 0.48;
+        cursor: not-allowed;
+      }
+
+      .qy-inline-confirm {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
     `;
   }
 
@@ -2521,6 +2761,7 @@
       ]),
     ]);
 
+    quickBarEl = createEl('div', { class: 'qy-quickbar' });
     tabBarEl = createEl('div', { class: 'qy-tabs', role: 'tablist' });
     toastEl = createEl('div', { class: 'qy-toast', role: 'status', 'aria-live': 'polite' });
 
@@ -2559,6 +2800,7 @@
       createEl('div', { class: 'qy-handle-wrap' }, [createEl('div', { class: 'qy-handle' })]),
       headerEl,
       themePopoverEl,
+      quickBarEl,
       tabBarEl,
       toastEl,
       disconnectBannerEl,
@@ -2608,30 +2850,77 @@
     }
   }
 
-  function downloadJsonFile(filename, data) {
-    try {
-      const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
-      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   function buildManualRecordCommand(norm) {
     const label = norm.activeSessionLabel && norm.activeSessionLabel !== '未选会话'
       ? norm.activeSessionLabel
       : '当前存档';
     const key = norm.activeSessionKey || '';
-    return `请派发后台轻量副手 rp-chronicler（Model: "flash"），针对轻忆数据库「${label}」（sessionKey: "${key}"）读取最新剧情，通过轻忆 CLI（qingyi-cli.mjs update-pack 与 apply-changes）完成语义增量记账并刷新快照。`;
+    return `请派发后台轻量副手 rp-chronicler（Model: "flash"），针对轻忆数据库「${label}」（sessionKey: "${key}"）先运行 node RP_Studio/plugins/qingyi-db/scripts/qingyi-cli.mjs recent-turns --session ${key} --count 3 核对近期原文，再运行 update-pack 与 apply-changes 完成语义增量记账与体检（主写手勿亲自填表）。`;
+  }
+
+  function buildArchiveAndSwitchWindowCommand(norm) {
+    const label = norm.activeSessionLabel && norm.activeSessionLabel !== '未选会话'
+      ? norm.activeSessionLabel
+      : '当前存档';
+    const key = norm.activeSessionKey || '';
+    return `【立即存档 · 准备换新窗】请立刻派发后台轻量副手 rp-chronicler（Model: "flash"），针对「${label}」（sessionKey: "${key}"）运行 recent-turns 抽取近期对话原文，结合 update-pack 与 apply-changes 完成本窗口收尾记账并同步文风锚点；完成后请直接告诉我「存档已结清，可以开新对话继续」。`;
+  }
+
+  function renderQuickBar() {
+    if (!quickBarEl) return;
+    clearNode(quickBarEl);
+    const online = Boolean(state.bridgeWin);
+    const norm = normalizeState(state.latestState);
+    const forced = Boolean(norm.prefs?.forceRecallNextTurn);
+
+    quickBarEl.appendChild(createEl('button', {
+      type: 'button',
+      class: `qy-quick-btn${forced ? ' is-active' : ''}`,
+      text: forced ? '下轮强制召回 · 已开' : '本轮强制召回',
+      disabled: !online || Boolean(state.busyAction),
+      onclick: () => {
+        const nextVal = !forced;
+        runAction('set_prefs', {
+          sessionKey: norm.activeSessionKey,
+          forceRecallNextTurn: nextVal,
+        }, {
+          successToast: nextVal ? '已预约下轮完整查档一次' : '已取消下轮强制召回',
+        });
+      },
+    }));
+
+    quickBarEl.appendChild(createEl('button', {
+      type: 'button',
+      class: 'qy-quick-btn',
+      text: '立即存档（去新窗）',
+      onclick: async () => {
+        const cmd = buildArchiveAndSwitchWindowCommand(norm);
+        const copied = await copyTextToClipboard(cmd);
+        showToast(copied ? '已复制收尾存档指令，粘贴到当前对话发给 AI 即可' : '复制失败，请重试', copied ? 'ok' : 'error');
+      },
+    }));
+  }
+
+  async function refreshInspectData(silentToast) {
+    if (!state.bridgeWin || state.inspectLoading) return;
+    const norm = normalizeState(state.latestState);
+    state.inspectLoading = true;
+    if (state.activeTab === 'inspect') renderBody();
+    try {
+      const ack = await runAction('get_inspect', {
+        sessionKey: norm.activeSessionKey,
+      }, {
+        allowConcurrent: true,
+        silentRender: true,
+        successToast: silentToast ? '' : '已刷新本轮读取记录',
+      });
+      if (ack && ack.data) {
+        state.inspectData = ack.data;
+      }
+    } finally {
+      state.inspectLoading = false;
+      if (state.open && state.activeTab === 'inspect') renderBody();
+    }
   }
 
   function renderLegacyMigrateBanner() {
@@ -2710,9 +2999,13 @@
           state.schemaEditor = null;
           state.confirmDeleteKey = '';
           state.confirmDeleteColIdx = -1;
+          state.confirmTemplateId = '';
           saveStored(KEY_ACTIVE_TAB, tab.id);
           renderTabs();
           renderBody(true);
+          if (tab.id === 'inspect' && state.bridgeWin) {
+            refreshInspectData(true);
+          }
         },
       }));
     }
@@ -2763,6 +3056,8 @@
     const norm = normalizeState(state.latestState);
     if (state.activeTab === 'tables') {
       renderTablesTab(bodyEl, norm);
+    } else if (state.activeTab === 'inspect') {
+      renderInspectTab(bodyEl, norm);
     } else if (state.activeTab === 'templates') {
       renderTemplatesTab(bodyEl, norm);
     } else if (state.activeTab === 'settings') {
@@ -3602,6 +3897,131 @@
     reader.readAsText(file, 'utf-8');
   }
 
+  // ==================== Tab 2: 透视 ====================
+
+  function formatInspectTime(ts) {
+    if (!ts) return '';
+    try {
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return String(ts);
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    } catch {
+      return String(ts);
+    }
+  }
+
+  function renderInspectTab(container, norm) {
+    const online = Boolean(state.bridgeWin);
+    const latest = norm.turnInspect?.latest || null;
+
+    const refreshBtn = createEl('button', {
+      type: 'button',
+      class: 'qy-btn qy-btn-soft qy-btn-sm',
+      text: state.inspectLoading ? '刷新中...' : '刷新',
+      disabled: !online || state.inspectLoading,
+      onclick: () => refreshInspectData(false),
+    });
+
+    if (!latest) {
+      container.appendChild(createEl('div', { class: 'qy-card' }, [
+        createEl('div', { class: 'qy-card-head' }, [
+          createEl('h3', { class: 'qy-card-title', text: '本轮读取透视' }),
+          refreshBtn,
+        ]),
+        createEl('div', {
+          class: 'qy-empty',
+          text: online
+            ? '当前存档还没有运行记录，在已绑定的对话中发消息后会自动显示'
+            : '连接后可查看本轮读取记录',
+        }),
+      ]));
+      return;
+    }
+
+    const cs = latest.contextStats;
+    const usageLine = cs && typeof cs.inputTokens === 'number'
+      ? `上下文用量：${cs.inputTokens.toLocaleString()} 字元 · 缓存命中率 ${cs.cacheHitRate ?? 0}%`
+      : '上下文用量：等待对话记录更新';
+
+    container.appendChild(createEl('div', { class: 'qy-card' }, [
+      createEl('div', { class: 'qy-card-head' }, [
+        createEl('h3', { class: 'qy-card-title', text: '本轮状态' }),
+        createEl('div', { class: 'qy-inline-confirm' }, [
+          createEl('span', { class: 'qy-tag', text: String(latest.modeLabel || '已记录') }),
+          refreshBtn,
+        ]),
+      ]),
+      createEl('div', { class: 'qy-inspect-hero' }, [
+        createEl('span', { class: 'qy-inspect-hero-label', text: '当前窗口已累计读入对话' }),
+        createEl('span', { class: 'qy-inspect-hero-num', text: `${Number(latest.windowTurns || 0)} 轮` }),
+      ]),
+      createEl('div', { class: 'qy-inspect-meta', text: usageLine }),
+      createEl('div', { class: 'qy-inspect-meta', text: `记录时间：${formatInspectTime(latest.timestamp) || '刚刚'}` }),
+    ]));
+
+    // 本轮实际读取的文件
+    const readFiles = Array.isArray(latest.readFiles) ? latest.readFiles : [];
+    const fileListEl = createEl('div', { class: 'qy-list' });
+    if (readFiles.length === 0) {
+      fileListEl.appendChild(createEl('div', { class: 'qy-empty', text: '暂无记录' }));
+    } else {
+      for (const f of readFiles) {
+        const range = f.startLine ? `第 ${f.startLine}${f.endLine ? `-${f.endLine}` : ''} 行` : '';
+        fileListEl.appendChild(createEl('div', { class: 'qy-list-item' }, [
+          createEl('div', { class: 'qy-item-main' }, [
+            createEl('div', { class: 'qy-item-title', text: String(f.path || '') }),
+            range ? createEl('div', { class: 'qy-item-meta', text: range }) : null,
+          ]),
+        ]));
+      }
+    }
+    container.appendChild(createEl('div', { class: 'qy-card' }, [
+      createEl('div', { class: 'qy-card-head' }, [
+        createEl('h3', { class: 'qy-card-title', text: '本轮实际读取的文件' }),
+        createEl('span', { class: 'qy-card-hint', text: `${readFiles.length}` }),
+      ]),
+      fileListEl,
+    ]));
+
+    // 本轮捞出的记忆
+    const recalled = Array.isArray(latest.recalledMemory) ? latest.recalledMemory : [];
+    const recallListEl = createEl('div', { class: 'qy-list' });
+    if (recalled.length === 0) {
+      recallListEl.appendChild(createEl('div', { class: 'qy-empty', text: '本轮未触发额外捞取' }));
+    } else {
+      for (const item of recalled) {
+        const ids = Array.isArray(item.rowIds) && item.rowIds.length > 0 ? `行号：${item.rowIds.join('、')}` : '';
+        recallListEl.appendChild(createEl('div', { class: 'qy-list-item' }, [
+          createEl('div', { class: 'qy-item-main' }, [
+            createEl('div', { class: 'qy-item-title', text: String(item.sheetName || '记忆表') }),
+            item.preview ? createEl('div', { class: 'qy-item-meta', text: String(item.preview) }) : null,
+          ]),
+          ids ? createEl('span', { class: 'qy-tag', text: ids }) : null,
+        ]));
+      }
+    }
+    container.appendChild(createEl('div', { class: 'qy-card' }, [
+      createEl('div', { class: 'qy-card-head' }, [
+        createEl('h3', { class: 'qy-card-title', text: '本轮捞出的记忆' }),
+        createEl('span', { class: 'qy-card-hint', text: `${recalled.length}` }),
+      ]),
+      recallListEl,
+    ]));
+
+    // 本轮提示内容
+    const promptText = String(latest.injectedPrompt || '').trim();
+    const detailsEl = createEl('details', { class: 'qy-inspect-details' }, [
+      createEl('summary', { text: '本轮提示内容' }),
+      promptText
+        ? createEl('div', { class: 'qy-inspect-prompt', text: promptText })
+        : createEl('div', { class: 'qy-empty', text: '本轮静默，未重复注入额外提示' }),
+    ]);
+    container.appendChild(createEl('div', { class: 'qy-card' }, [detailsEl]));
+  }
+
+  // ==================== Tab 3: 模板 ====================
+
   function renderTemplatesTab(container, norm) {
     const online = Boolean(state.bridgeWin);
 
@@ -3620,6 +4040,46 @@
         if (tpl.sheetCount !== null) metaParts.push(`${tpl.sheetCount} 张表`);
         if (tpl.desc) metaParts.push(tpl.desc);
 
+        const rightControl = isCurrent
+          ? createEl('span', { class: 'qy-tag', text: '当前模板' })
+          : confirming
+            ? createEl('div', { class: 'qy-inline-confirm' }, [
+                createEl('button', {
+                  type: 'button',
+                  class: 'qy-btn qy-btn-soft qy-btn-sm',
+                  text: '取消',
+                  onclick: () => {
+                    state.confirmTemplateId = '';
+                    renderBody();
+                  },
+                }),
+                createEl('button', {
+                  type: 'button',
+                  class: 'qy-btn qy-btn-primary qy-btn-sm',
+                  text: '确认切换',
+                  disabled: !online || Boolean(state.busyAction),
+                  onclick: async () => {
+                    state.confirmTemplateId = '';
+                    await runAction('apply_template', {
+                      sessionKey: norm.activeSessionKey,
+                      templateId: tpl.id,
+                    }, {
+                      successToast: `已切换模板「${tpl.name}」`,
+                    });
+                  },
+                }),
+              ])
+            : createEl('button', {
+                type: 'button',
+                class: 'qy-btn qy-btn-soft qy-btn-sm',
+                text: '切换模板',
+                disabled: !online || Boolean(state.busyAction),
+                onclick: () => {
+                  state.confirmTemplateId = tpl.id;
+                  renderBody();
+                },
+              });
+
         tplListEl.appendChild(createEl('div', {
           class: `qy-list-item${isCurrent ? ' is-active' : ''}`,
         }, [
@@ -3627,36 +4087,7 @@
             createEl('div', { class: 'qy-item-title', text: tpl.name }),
             metaParts.length > 0 ? createEl('div', { class: 'qy-item-meta', text: metaParts.join(' · ') }) : null,
           ]),
-          isCurrent
-            ? createEl('span', { class: 'qy-tag', text: '当前模板' })
-            : createEl('button', {
-                type: 'button',
-                class: `qy-btn qy-btn-sm ${confirming ? 'qy-btn-primary' : 'qy-btn-soft'}`,
-                text: confirming ? '确认切换' : '切换模板',
-                disabled: !online || Boolean(state.busyAction),
-                onclick: async () => {
-                  if (!confirming) {
-                    state.confirmTemplateId = tpl.id;
-                    clearTimeout(state.confirmTemplateTimer);
-                    state.confirmTemplateTimer = setTimeout(() => {
-                      if (state.confirmTemplateId === tpl.id) {
-                        state.confirmTemplateId = '';
-                        renderBody();
-                      }
-                    }, 3000);
-                    renderBody();
-                    return;
-                  }
-                  state.confirmTemplateId = '';
-                  clearTimeout(state.confirmTemplateTimer);
-                  await runAction('apply_template', {
-                    sessionKey: norm.activeSessionKey,
-                    templateId: tpl.id,
-                  }, {
-                    successToast: `已切换模板「${tpl.name}」`,
-                  });
-                },
-              }),
+          rightControl,
         ]));
       }
     }
@@ -3669,39 +4100,10 @@
       tplListEl,
     ]));
 
-    // Import / Export card
-    const runExport = async (mode) => {
-      state.exportingMode = mode;
-      const ack = await runAction('export_archive', {
-        sessionKey: norm.activeSessionKey,
-        mode,
-      });
-      state.exportingMode = '';
-      if (ack) {
-        const d = ack.data || {};
-        const exportPayload = d.data ?? d.archive ?? d.tables ?? (isPlainObject(d) && !d.relativePath && !d.savedPath ? d : null) ?? norm.rawTables;
-        const safeName = (norm.activeSessionLabel || 'qingyi_db').replace(/[\\/:*?"<>|\s]+/g, '_');
-        const defaultName = mode === 'template_only' ? `${safeName}_纯模板.json` : `${safeName}_完整数据.json`;
-        const fileName = d.fileName || defaultName;
-        if (exportPayload) {
-          downloadJsonFile(fileName, exportPayload);
-        }
-        const pathDisplay = String(d.relativePath || d.savedPath || '').trim();
-        if (pathDisplay) {
-          state.lastExportResult = {
-            mode,
-            fileName,
-            path: pathDisplay,
-          };
-          renderBody();
-        }
-        showToast(mode === 'template_only' ? '已导出纯模板（不含数据）' : '已导出完整填表数据', 'ok');
-      }
-    };
-
-    const ioCardChildren = [
+    // 单向导入卡片（仅导入）
+    container.appendChild(createEl('div', { class: 'qy-card' }, [
       createEl('div', { class: 'qy-card-head' }, [
-        createEl('h3', { class: 'qy-card-title', text: '导入与导出' }),
+        createEl('h3', { class: 'qy-card-title', text: '导入数据' }),
       ]),
       createEl('div', { class: 'qy-btn-grid' }, [
         createEl('button', {
@@ -3724,40 +4126,8 @@
             if (fileInputEl) fileInputEl.click();
           },
         }),
-        createEl('button', {
-          type: 'button',
-          class: 'qy-btn qy-btn-soft',
-          text: state.busyAction === 'export_archive' && state.exportingMode === 'with_data' ? '导出中...' : '导出完整填表数据',
-          disabled: !online || Boolean(state.busyAction),
-          onclick: () => runExport('with_data'),
-        }),
-        createEl('button', {
-          type: 'button',
-          class: 'qy-btn qy-btn-soft',
-          text: state.busyAction === 'export_archive' && state.exportingMode === 'template_only' ? '导出中...' : '导出纯模板（不含数据）',
-          disabled: !online || Boolean(state.busyAction),
-          onclick: () => runExport('template_only'),
-        }),
       ]),
-    ];
-
-    if (state.lastExportResult && state.lastExportResult.path) {
-      const exp = state.lastExportResult;
-      ioCardChildren.push(createEl('div', { class: 'qy-export-box' }, [
-        createEl('span', { class: 'qy-export-path', text: `已导出：${exp.path}` }),
-        createEl('button', {
-          type: 'button',
-          class: 'qy-btn qy-btn-soft qy-btn-sm',
-          text: '复制路径',
-          onclick: async () => {
-            const ok = await copyTextToClipboard(exp.path);
-            showToast(ok ? '已复制导出路径' : '复制失败', ok ? 'ok' : 'error');
-          },
-        }),
-      ]));
-    }
-
-    container.appendChild(createEl('div', { class: 'qy-card' }, ioCardChildren));
+    ]));
 
     // Snapshots card
     const snapListEl = createEl('div', { class: 'qy-scroll-list' });
@@ -3926,6 +4296,335 @@
         createEl('span', { class: 'qy-kv-v', text: `${norm.turnCounter} 轮` }),
       ]),
     ]));
+
+    // 阅读与文风偏好
+    const anchorOn = norm.prefs.styleAnchorEnabled !== false;
+    const anchorLayers = norm.prefs.styleAnchorLayers || 1;
+    const forceOn = Boolean(norm.prefs.forceRecallNextTurn);
+    const lifeOn = Boolean(norm.prefs.lifeEngineEnabled);
+    const busy = Boolean(state.busyAction);
+
+    const prefCardChildren = [
+      createEl('div', { class: 'qy-card-head' }, [
+        createEl('h3', { class: 'qy-card-title', text: '阅读与文风' }),
+      ]),
+      createEl('div', { class: 'qy-pref-row' }, [
+        createEl('div', { class: 'qy-pref-info' }, [
+          createEl('div', { class: 'qy-pref-title', text: '文风锚定' }),
+          createEl('div', { class: 'qy-pref-desc', text: '换新对话时自动带入近期正文保持文风连贯' }),
+        ]),
+        createEl('button', {
+          type: 'button',
+          class: `qy-switch-pill${anchorOn ? ' is-on' : ''}`,
+          role: 'switch',
+          'aria-checked': anchorOn ? 'true' : 'false',
+          'aria-label': '文风锚定',
+          disabled: !online || busy,
+          onclick: () => {
+            const nextVal = !anchorOn;
+            runAction('set_prefs', {
+              sessionKey: norm.activeSessionKey,
+              styleAnchorEnabled: nextVal,
+            }, {
+              successToast: nextVal ? '已开启文风锚定' : '已关闭文风锚定',
+            });
+          },
+        }),
+      ]),
+    ];
+
+    if (anchorOn) {
+      const layerSeg = createEl('div', { class: 'qy-segment', role: 'radiogroup', 'aria-label': '锚定保留层数' });
+      for (const n of [1, 2, 3, 4, 5]) {
+        layerSeg.appendChild(createEl('button', {
+          type: 'button',
+          class: `qy-seg-btn${anchorLayers === n ? ' is-active' : ''}`,
+          text: `${n} 层`,
+          disabled: !online || busy,
+          onclick: () => {
+            if (anchorLayers === n) return;
+            runAction('set_prefs', {
+              sessionKey: norm.activeSessionKey,
+              styleAnchorLayers: n,
+            }, {
+              successToast: `已改为保留最近 ${n} 层回复`,
+            });
+          },
+        }));
+      }
+      prefCardChildren.push(createEl('div', {
+        class: 'qy-field',
+        style: 'padding:8px 0;border-bottom:1px dashed var(--border);',
+      }, [
+        createEl('label', { class: 'qy-label', text: '保留最近 AI 回复层数' }),
+        layerSeg,
+      ]));
+    }
+
+    prefCardChildren.push(createEl('div', { class: 'qy-pref-row' }, [
+      createEl('div', { class: 'qy-pref-info' }, [
+        createEl('div', { class: 'qy-pref-title', text: '下轮强制召回' }),
+        createEl('div', { class: 'qy-pref-desc', text: '开启后下一轮强制完整查档一次，触发后自动关闭' }),
+      ]),
+      createEl('button', {
+        type: 'button',
+        class: `qy-switch-pill${forceOn ? ' is-on' : ''}`,
+        role: 'switch',
+        'aria-checked': forceOn ? 'true' : 'false',
+        'aria-label': '下轮强制召回',
+        disabled: !online || busy,
+        onclick: () => {
+          const nextVal = !forceOn;
+          runAction('set_prefs', {
+            sessionKey: norm.activeSessionKey,
+            forceRecallNextTurn: nextVal,
+          }, {
+            successToast: nextVal ? '已预约下轮完整查档一次' : '已取消下轮强制召回',
+          });
+        },
+      }),
+    ]));
+
+    prefCardChildren.push(createEl('div', { class: 'qy-pref-row' }, [
+      createEl('div', { class: 'qy-pref-info' }, [
+        createEl('div', { class: 'qy-pref-title', text: '生活节律演算' }),
+        createEl('div', { class: 'qy-pref-desc', text: '结账时按需辅助推演角色日程、穿搭、饮食与状态' }),
+      ]),
+      createEl('button', {
+        type: 'button',
+        class: `qy-switch-pill${lifeOn ? ' is-on' : ''}`,
+        role: 'switch',
+        'aria-checked': lifeOn ? 'true' : 'false',
+        'aria-label': '生活节律演算',
+        disabled: !online || busy,
+        onclick: () => {
+          const nextVal = !lifeOn;
+          runAction('set_prefs', {
+            sessionKey: norm.activeSessionKey,
+            lifeEngineEnabled: nextVal,
+          }, {
+            successToast: nextVal ? '已开启生活节律演算' : '已关闭生活节律演算',
+          });
+        },
+      }),
+    ]));
+
+    container.appendChild(createEl('div', { class: 'qy-card' }, prefCardChildren));
+
+    // 查档方式与大表自动分卷归档
+    const curRecallMode = norm.prefs.recallMode || 'archivist_only';
+    const recallModeSeg = createEl('div', { class: 'qy-segment', role: 'radiogroup', 'aria-label': '历史记忆筛选方式' });
+    const recallOpts = [
+      { id: 'archivist_only', label: '纯副手精筛' },
+      { id: 'hybrid_plus_archivist', label: '本地初筛+副手' },
+      { id: 'hybrid_only', label: '纯本地极速' },
+    ];
+    for (const m of recallOpts) {
+      recallModeSeg.appendChild(createEl('button', {
+        type: 'button',
+        class: `qy-seg-btn${curRecallMode === m.id ? ' is-active' : ''}`,
+        text: m.label,
+        disabled: !online || busy,
+        onclick: () => {
+          if (curRecallMode === m.id) return;
+          runAction('set_prefs', {
+            sessionKey: norm.activeSessionKey,
+            recallMode: m.id,
+          }, {
+            successToast: `筛选方式已切换为：${m.label}`,
+          });
+        },
+      }));
+    }
+
+    const archVal = state.archiveThresholdInput !== ''
+      ? state.archiveThresholdInput
+      : String(norm.prefs.archiveRowThreshold || 50);
+    const archInput = createEl('input', {
+      type: 'number',
+      min: '20',
+      max: '200',
+      step: '1',
+      class: 'qy-input qy-num-input',
+      value: archVal,
+      disabled: !online || busy,
+      oninput: (e) => { state.archiveThresholdInput = e.target.value; },
+    });
+
+    const archBadgeText = norm.archiveSummary.volumeCount > 0
+      ? `已归档 ${norm.archiveSummary.volumeCount} 卷 · ${norm.archiveSummary.archivedRows} 条`
+      : '尚未分卷';
+
+    container.appendChild(createEl('div', { class: 'qy-card' }, [
+      createEl('div', { class: 'qy-card-head' }, [
+        createEl('h3', { class: 'qy-card-title', text: '查档方式与大表归档' }),
+        createEl('span', { class: 'qy-tag', text: archBadgeText }),
+      ]),
+      createEl('div', { class: 'qy-field', style: 'margin-bottom:10px;' }, [
+        createEl('label', { class: 'qy-label', text: '历史记忆筛选方式' }),
+        recallModeSeg,
+      ]),
+      createEl('div', { class: 'qy-custom-freq' }, [
+        createEl('span', { class: 'qy-custom-freq-text', text: '单表超' }),
+        archInput,
+        createEl('span', { class: 'qy-custom-freq-text', text: '行分卷' }),
+        createEl('button', {
+          type: 'button',
+          class: 'qy-btn qy-btn-soft qy-btn-sm',
+          text: '应用',
+          disabled: !online || busy,
+          onclick: () => {
+            const raw = String(state.archiveThresholdInput !== '' ? state.archiveThresholdInput : archInput.value).trim();
+            const n = Math.floor(Number(raw));
+            if (!Number.isFinite(n) || n < 20 || n > 200) {
+              showToast('请输入 20 到 200 之间的行数', 'error');
+              return;
+            }
+            state.archiveThresholdInput = '';
+            runAction('set_prefs', {
+              sessionKey: norm.activeSessionKey,
+              archiveRowThreshold: n,
+            }, {
+              successToast: `分卷阈值已设为 ${n} 行`,
+            });
+          },
+        }),
+        createEl('button', {
+          type: 'button',
+          class: 'qy-btn qy-btn-soft qy-btn-sm',
+          text: '立即整理',
+          disabled: !online || busy,
+          onclick: () => {
+            runAction('archive_now', { sessionKey: norm.activeSessionKey }, {
+              successToast: '已完成大表归档检查',
+            });
+          },
+        }),
+      ]),
+    ]));
+
+    // 数据维护（分批重填、清空本档记忆、重置整套表格；全部两步无倒计时确认）
+    const batchSize = norm.updateInterval > 0 ? norm.updateInterval : 3;
+    const maintChildren = [
+      createEl('div', { class: 'qy-card-head' }, [
+        createEl('h3', { class: 'qy-card-title', text: '数据维护' }),
+        createEl('span', { class: 'qy-tag', text: '操作前自动备份' }),
+      ]),
+      createEl('button', {
+        type: 'button',
+        class: 'qy-btn qy-btn-soft',
+        style: 'width:100%;margin-bottom:8px;',
+        text: `复制分批重填指令（每批 ${batchSize} 轮）`,
+        onclick: async () => {
+          const label = norm.activeSessionLabel || '当前存档';
+          const key = norm.activeSessionKey || '';
+          const cmd = `【分批重填本档表格】请派发后台轻量副手 rp-chronicler（Model: "flash"），针对「${label}」（sessionKey: "${key}"）按每批 ${batchSize} 轮分批补全表格：先运行 node RP_Studio/plugins/qingyi-db/scripts/qingyi-cli.mjs refill-plan --session ${key} --batch-size ${batchSize} --json 获取总批数，再从第 1 批依次运行 refill-batch --session ${key} --batch <k> --batch-size ${batchSize} 读取该批纯对话原文，结合 update-pack 与 apply-changes 逐批增量写入表格（每次只处理 ${batchSize} 轮，不要一次性读取全量），全部批次完成后向我汇报补全结果。`;
+          const ok = await copyTextToClipboard(cmd);
+          showToast(ok ? '已复制分批重填指令' : '复制受限，请重试', ok ? 'ok' : 'error');
+        },
+      }),
+    ];
+
+    if (state.confirmClearMemory) {
+      maintChildren.push(createEl('div', { class: 'qy-item-card', style: 'margin-bottom:8px;' }, [
+        createEl('div', {
+          class: 'qy-pref-desc',
+          style: 'margin-bottom:8px;',
+          text: '将先自动备份当前快照，然后清空本档所有数据行（保留表头与填写规则），确认继续？',
+        }),
+        createEl('div', { style: 'display:flex;gap:8px;' }, [
+          createEl('button', {
+            type: 'button',
+            class: 'qy-btn qy-btn-soft qy-btn-sm',
+            style: 'flex:1;',
+            text: '取消',
+            onclick: () => {
+              state.confirmClearMemory = false;
+              renderBody();
+            },
+          }),
+          createEl('button', {
+            type: 'button',
+            class: 'qy-btn qy-btn-danger qy-btn-sm',
+            style: 'flex:1;',
+            text: '确认清空',
+            disabled: !online || busy,
+            onclick: () => {
+              state.confirmClearMemory = false;
+              runAction('clear_memory', { sessionKey: norm.activeSessionKey }, {
+                successToast: '已清空本档记忆（原数据已自动备份）',
+              });
+            },
+          }),
+        ]),
+      ]));
+    } else {
+      maintChildren.push(createEl('button', {
+        type: 'button',
+        class: 'qy-btn qy-btn-soft',
+        style: 'width:100%;margin-bottom:8px;',
+        text: '清空本档记忆（留表结构）',
+        disabled: !online || busy,
+        onclick: () => {
+          state.confirmClearMemory = true;
+          state.confirmResetTables = false;
+          renderBody();
+        },
+      }));
+    }
+
+    if (state.confirmResetTables) {
+      maintChildren.push(createEl('div', { class: 'qy-item-card' }, [
+        createEl('div', {
+          class: 'qy-pref-desc',
+          style: 'margin-bottom:8px;',
+          text: '将先自动备份当前快照，然后按默认恋爱日常模板重新建立空白表格，确认继续？',
+        }),
+        createEl('div', { style: 'display:flex;gap:8px;' }, [
+          createEl('button', {
+            type: 'button',
+            class: 'qy-btn qy-btn-soft qy-btn-sm',
+            style: 'flex:1;',
+            text: '取消',
+            onclick: () => {
+              state.confirmResetTables = false;
+              renderBody();
+            },
+          }),
+          createEl('button', {
+            type: 'button',
+            class: 'qy-btn qy-btn-danger qy-btn-sm',
+            style: 'flex:1;',
+            text: '确认重置',
+            disabled: !online || busy,
+            onclick: () => {
+              state.confirmResetTables = false;
+              runAction('reset_tables', {
+                sessionKey: norm.activeSessionKey,
+                templateId: 'builtin:恋爱日常默认模板',
+              }, {
+                successToast: '已重置整套表格（原数据已自动备份）',
+              });
+            },
+          }),
+        ]),
+      ]));
+    } else {
+      maintChildren.push(createEl('button', {
+        type: 'button',
+        class: 'qy-btn qy-btn-soft',
+        style: 'width:100%;',
+        text: '重置整套表格',
+        disabled: !online || busy,
+        onclick: () => {
+          state.confirmResetTables = true;
+          state.confirmClearMemory = false;
+          renderBody();
+        },
+      }));
+    }
+
+    container.appendChild(createEl('div', { class: 'qy-card' }, maintChildren));
   }
 
   // ==================== Global Events & Startup ====================
