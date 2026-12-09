@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         RP 中控胶囊
 // @namespace    rp-studio-rp-core-capsule
-// @version      0.3.0
-// @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏快速切换模块、角色卡分支、预设与重 Roll 翻页。
+// @version      0.4.0
+// @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏管理多对话绑定、模块开关、角色卡分支、预设与重 Roll 翻页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
@@ -50,8 +50,8 @@
     },
     {
       key: 'shujuku',
-      label: '奶龙数据库',
-      desc: '奶龙数据库表格与记忆',
+      label: '轻忆数据库',
+      desc: '轻忆数据库本地表格与长期记忆',
       pending: false,
       defaultValue: false,
     },
@@ -315,6 +315,15 @@
     rerollDirection: '',
     rerollRollbackDb: true,
     rerollBusy: false,
+    bindConvId: '',
+    bindCardId: '',
+    bindBranch: '',
+    bindMode: 'resume',
+    bindNewBranchName: '',
+    bindDisplayTitle: '',
+    bindTitleTouched: false,
+    renamingConvId: '',
+    renamingDraft: '',
   };
 
   if (!TABS.some((t) => t.id === state.activeTab)) state.activeTab = 'switches';
@@ -539,6 +548,41 @@
       latestDbSnapshotId: String(rawReroll.latestDbSnapshotId || ''),
     };
 
+    const conversations = Array.isArray(r.conversations)
+      ? r.conversations.map((c) => ({
+          id: String(c?.id || ''),
+          title: String(c?.title || ''),
+          updatedAt: String(c?.updatedAt || ''),
+        })).filter((c) => c.id)
+      : [];
+    const conversationBindings = isPlainObject(r.conversationBindings) ? r.conversationBindings : {};
+    const rawBindingList = Array.isArray(r.conversationBindingList)
+      ? r.conversationBindingList
+      : Object.values(conversationBindings);
+    const conversationBindingList = rawBindingList
+      .filter((b) => isPlainObject(b) && (b.conversationId || b.id))
+      .map((b) => {
+        const cid = String(b.conversationId || b.id || '');
+        const cId = String(b.cardId || '');
+        const br = String(b.branch || '');
+        return {
+          conversationId: cid,
+          conversationTitle: String(b.conversationTitle || ''),
+          displayTitle: String(b.displayTitle || ''),
+          cardId: cId,
+          branch: br,
+          sessionKey: String(b.sessionKey || (cId && br ? `${cId}__${br}` : '')),
+          bindMode: b.bindMode === 'new_branch' ? 'new_branch' : 'resume',
+          memoryEnabled: b.memoryEnabled !== false,
+          slotNumber: Number(b.slotNumber) || 0,
+          resumeSeq: Number(b.resumeSeq) || 1,
+          customTitle: Boolean(b.customTitle),
+          titleSynced: Boolean(b.titleSynced),
+          titleSyncError: String(b.titleSyncError || ''),
+        };
+      });
+    const branchSlots = isPlainObject(r.branchSlots) ? r.branchSlots : {};
+
     return {
       activeCardId,
       activeCard,
@@ -568,6 +612,10 @@
       peripherals,
       extensions,
       rerollState,
+      conversations,
+      conversationBindings,
+      conversationBindingList,
+      branchSlots,
       canSendChat: state.bridgeCaps?.message !== false,
     };
   }
@@ -2270,6 +2318,129 @@
         font-size: 12px;
       }
 
+      /* Conversation Binding Management */
+      .rp-bind-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .rp-bind-list > * {
+        flex: 0 0 auto;
+      }
+
+      .rp-bind-item {
+        padding: 10px 11px;
+        border-radius: 12px;
+        background: var(--bg-page);
+        border: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .rp-bind-top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .rp-bind-info {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .rp-bind-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--fg-strong);
+        word-break: break-all;
+        line-height: 1.35;
+      }
+
+      .rp-bind-meta {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+        font-size: 11.5px;
+        color: var(--fg-secondary);
+      }
+
+      .rp-bind-btns {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+
+      .rp-bind-rename-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .rp-bind-rename-row .rp-input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .rp-bind-mem-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 6px;
+        border-top: 1px dashed var(--border);
+      }
+
+      .rp-bind-mem-switch {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        cursor: pointer;
+        user-select: none;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--fg-primary);
+      }
+
+      .rp-bind-mem-switch.is-disabled {
+        opacity: 0.52;
+        cursor: not-allowed;
+      }
+
+      .rp-bind-form {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        padding: 11px;
+        border-radius: 12px;
+        background: var(--bg-soft);
+        border: 1px solid var(--border);
+      }
+
+      .rp-bind-form-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--fg-strong);
+      }
+
+      .rp-bind-title-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+
+      .rp-bind-submit-btn {
+        width: 100%;
+      }
+
       /* Global Persistent Launch Footer */
       .rp-footer {
         flex-shrink: 0;
@@ -2735,7 +2906,7 @@
         class: `rp-reroll-check-row${hasSnap ? '' : ' is-disabled'}`,
       }, [
         checkInput,
-        createEl('span', { text: '同时回滚奶龙数据库上一轮快照' }),
+        createEl('span', { text: '同时回滚轻忆数据库上一轮快照' }),
       ]),
       !hasSnap
         ? createEl('div', {
@@ -3084,8 +3255,486 @@
 
   // ==================== Tab 2: 角色卡 ====================
 
+  function sanitizeBindTitleNote(rawNote, cardName) {
+    let s = String(rawNote || '').trim();
+    if (!s) return '';
+    s = s.replace(/(?:[_-]?档\d+|_\d{2,})$/u, '').trim();
+    s = s.replace(/[\s_-]+/g, '').trim();
+    if (!s) return '';
+    if (/^(?:main|initial|default|branch\d*|档\d+)$/i.test(s)) return '';
+    const cleanCard = String(cardName || '').replace(/[\s_-]+/g, '').trim();
+    if (cleanCard && s === cleanCard) return '';
+    return s.length > 10 ? s.slice(0, 10) : s;
+  }
+
+  function computeRecommendedBindTitle(norm, opts) {
+    const cId = String(opts.cardId || '').trim();
+    if (!cId) return '';
+    const cardObj = (norm.cards || []).find((c) => c.id === cId);
+    const existingBranches = (cardObj?.branches || []).map((b) => b.name);
+    const slotMap = (norm.branchSlots && norm.branchSlots[cId]) || {};
+    const bindings = norm.conversationBindingList || [];
+
+    let maxSlot = 0;
+    for (const val of Object.values(slotMap)) {
+      const n = Number(val);
+      if (Number.isInteger(n) && n > maxSlot) maxSlot = n;
+    }
+    for (const b of bindings) {
+      if (b.cardId === cId && Number.isInteger(Number(b.slotNumber)) && Number(b.slotNumber) > maxSlot) {
+        maxSlot = Number(b.slotNumber);
+      }
+    }
+
+    let slotNumber = maxSlot + 1;
+    let resumeSeq = 1;
+    let rawNote = '';
+
+    if (opts.bindMode === 'new_branch') {
+      slotNumber = maxSlot + 1;
+      resumeSeq = 1;
+      rawNote = opts.newBranchName || '';
+    } else {
+      const br = String(opts.branch || '').trim();
+      if (br && Number.isInteger(Number(slotMap[br])) && Number(slotMap[br]) >= 1) {
+        slotNumber = Number(slotMap[br]);
+      } else if (br && existingBranches.includes(br)) {
+        let cur = maxSlot;
+        for (const eb of existingBranches) {
+          if (slotMap[eb]) continue;
+          cur += 1;
+          if (eb === br) {
+            slotNumber = cur;
+            break;
+          }
+        }
+      }
+      const targetKey = `${cId}__${br}`;
+      const others = bindings.filter((b) => b.sessionKey === targetKey && b.conversationId !== opts.convId);
+      if (others.length > 0) {
+        let maxSeq = 0;
+        for (const b of others) {
+          const seq = Number.isInteger(Number(b.resumeSeq)) && Number(b.resumeSeq) >= 1 ? Number(b.resumeSeq) : 1;
+          if (seq > maxSeq) maxSeq = seq;
+        }
+        resumeSeq = Math.max(maxSeq, others.length) + 1;
+      }
+      rawNote = br;
+    }
+
+    const slotPart = resumeSeq > 1 ? `档${slotNumber}续${resumeSeq}` : `档${slotNumber}`;
+    const cleanNote = sanitizeBindTitleNote(rawNote, cId);
+    return cleanNote ? `RP-${cId}-${slotPart}-${cleanNote}` : `RP-${cId}-${slotPart}`;
+  }
+
+  function renderConversationBindingCard(norm, online) {
+    const busy = Boolean(state.busyAction);
+    const cards = norm.cards || [];
+    const conversations = norm.conversations || [];
+    const bindingsMap = norm.conversationBindings || {};
+    const bindingList = norm.conversationBindingList || [];
+
+    const targetCardId = state.bindCardId && cards.some((c) => c.id === state.bindCardId)
+      ? state.bindCardId
+      : (norm.activeCardId || cards[0]?.id || '');
+    const targetCardObj = cards.find((c) => c.id === targetCardId) || cards[0] || null;
+    const targetBranches = targetCardObj?.branches || [];
+    const targetBranch = state.bindBranch && targetBranches.some((b) => b.name === state.bindBranch)
+      ? state.bindBranch
+      : (targetCardObj?.id === norm.activeCardId && norm.activeBranch
+        ? norm.activeBranch
+        : (targetBranches[0]?.name || ''));
+    const selectedConvId = state.bindConvId && conversations.some((c) => c.id === state.bindConvId)
+      ? state.bindConvId
+      : (conversations[0]?.id || '');
+
+    const recommendedTitle = computeRecommendedBindTitle(norm, {
+      cardId: targetCardId,
+      branch: targetBranch,
+      bindMode: state.bindMode,
+      newBranchName: state.bindNewBranchName,
+      convId: selectedConvId,
+    });
+    const displayTitleValue = state.bindTitleTouched ? state.bindDisplayTitle : recommendedTitle;
+
+    // 1. Bound conversations list
+    const boundListEl = createEl('div', { class: 'rp-bind-list' });
+    if (bindingList.length === 0) {
+      boundListEl.appendChild(createEl('div', {
+        class: 'rp-empty',
+        text: '暂未绑定对话',
+      }));
+    } else {
+      for (const b of bindingList) {
+        const modeLabel = b.bindMode === 'new_branch' ? '全新分支' : '续玩旧档';
+        const memOn = b.memoryEnabled !== false;
+        const shownTitle = b.displayTitle || b.conversationTitle || '未命名对话';
+        const isRenaming = state.renamingConvId === b.conversationId;
+
+        const saveRename = async () => {
+          const nextTitle = String(state.renamingDraft || '').trim();
+          if (!nextTitle) {
+            showToast('请输入新标题', 'error');
+            return;
+          }
+          const ack = await runAction('rename_binding', {
+            conversationId: b.conversationId,
+            title: nextTitle,
+          }, {
+            successToast: (res) => (res?.data?.titleSynced ? '已改名' : '已保存，进入对话后生效'),
+          });
+          if (ack) {
+            state.renamingConvId = '';
+            state.renamingDraft = '';
+            renderBody();
+          }
+        };
+
+        const itemChildren = [
+          createEl('div', { class: 'rp-bind-top' }, [
+            createEl('div', { class: 'rp-bind-info' }, [
+              createEl('div', { class: 'rp-bind-title', text: shownTitle }),
+              createEl('div', { class: 'rp-bind-meta' }, [
+                createEl('span', { text: `${b.cardId} / ${b.branch}` }),
+                createEl('span', { class: 'rp-tag is-muted', text: modeLabel }),
+                createEl('span', {
+                  class: `rp-tag${b.titleSynced ? '' : ' is-muted'}`,
+                  text: b.titleSynced ? '已改名' : '进入对话后改名',
+                }),
+              ]),
+            ]),
+            createEl('div', { class: 'rp-bind-btns' }, [
+              createEl('button', {
+                type: 'button',
+                class: 'rp-btn rp-btn-soft rp-btn-sm',
+                text: '重命名',
+                disabled: !online || busy,
+                onclick: () => {
+                  state.renamingConvId = b.conversationId;
+                  state.renamingDraft = shownTitle;
+                  renderBody();
+                },
+              }),
+              createEl('button', {
+                type: 'button',
+                class: 'rp-btn rp-btn-soft rp-btn-sm',
+                text: '解绑',
+                disabled: !online || busy,
+                onclick: () => {
+                  runAction('unbind_conversation', {
+                    conversationId: b.conversationId,
+                  }, {
+                    successToast: '已解除对话绑定',
+                  });
+                },
+              }),
+            ]),
+          ]),
+        ];
+
+        if (isRenaming) {
+          const renameInput = createEl('input', {
+            type: 'text',
+            class: 'rp-input',
+            placeholder: '输入新标题',
+            value: state.renamingDraft,
+            disabled: !online || busy,
+            oninput: (e) => { state.renamingDraft = e.target.value; },
+            onkeydown: (e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                saveRename();
+              } else if (e.key === 'Escape') {
+                state.renamingConvId = '';
+                state.renamingDraft = '';
+                renderBody();
+              }
+            },
+          });
+          itemChildren.push(createEl('div', { class: 'rp-bind-rename-row' }, [
+            renameInput,
+            createEl('button', {
+              type: 'button',
+              class: 'rp-btn rp-btn-primary rp-btn-sm',
+              text: '保存',
+              disabled: !online || busy,
+              onclick: saveRename,
+            }),
+            createEl('button', {
+              type: 'button',
+              class: 'rp-btn rp-btn-soft rp-btn-sm',
+              text: '取消',
+              onclick: () => {
+                state.renamingConvId = '';
+                state.renamingDraft = '';
+                renderBody();
+              },
+            }),
+          ]));
+        }
+
+        itemChildren.push(createEl('div', { class: 'rp-bind-mem-bar' }, [
+          createEl('div', {
+            class: `rp-bind-mem-switch${!online || busy ? ' is-disabled' : ''}`,
+            role: 'switch',
+            tabindex: !online || busy ? '-1' : '0',
+            'aria-checked': memOn ? 'true' : 'false',
+            onclick: () => {
+              if (!online || busy) return;
+              runAction('update_binding', {
+                conversationId: b.conversationId,
+                memoryEnabled: !memOn,
+              }, {
+                successToast: !memOn ? '已开启该对话的轻忆记忆' : '已暂停该对话的轻忆记忆',
+              });
+            },
+          }, [
+            createEl('span', { text: '轻忆记忆' }),
+            createEl('div', { class: `rp-toggle${memOn ? ' is-on' : ''}`, 'aria-hidden': 'true' }),
+          ]),
+          createEl('span', { class: 'rp-item-meta', text: memOn ? '已开启' : '已暂停' }),
+        ]));
+
+        boundListEl.appendChild(createEl('div', { class: 'rp-bind-item' }, itemChildren));
+      }
+    }
+
+    // 2. Bind new conversation form
+    const convSelect = createEl('select', {
+      class: 'rp-select',
+      disabled: !online || conversations.length === 0 || busy,
+      onchange: (e) => {
+        state.bindConvId = e.target.value;
+        renderBody();
+      },
+    }, conversations.length > 0
+      ? conversations.map((c, idx) => {
+          const boundTag = bindingsMap[c.id] ? ' [已绑定]' : '';
+          const baseTitle = c.title ? trimShort(c.title, 22) : `未命名对话 ${idx + 1}`;
+          const label = `${baseTitle}${boundTag}`;
+          return createEl('option', {
+            value: c.id,
+            text: label,
+            selected: c.id === selectedConvId ? 'selected' : null,
+          });
+        })
+      : [createEl('option', { value: '', text: online ? '暂无对话' : '未连接' })]);
+
+    const modeSeg = createEl('div', { class: 'rp-segment', role: 'radiogroup', 'aria-label': '绑定模式' }, [
+      createEl('button', {
+        type: 'button',
+        class: `rp-seg-btn${state.bindMode !== 'new_branch' ? ' is-active' : ''}`,
+        text: '新对话玩旧档',
+        disabled: !online || busy,
+        onclick: () => {
+          if (state.bindMode === 'resume') return;
+          state.bindMode = 'resume';
+          renderBody();
+        },
+      }),
+      createEl('button', {
+        type: 'button',
+        class: `rp-seg-btn${state.bindMode === 'new_branch' ? ' is-active' : ''}`,
+        text: '新建独立分支',
+        disabled: !online || busy,
+        onclick: () => {
+          if (state.bindMode === 'new_branch') return;
+          state.bindMode = 'new_branch';
+          renderBody();
+        },
+      }),
+    ]);
+
+    const bindCardSelect = createEl('select', {
+      class: 'rp-select',
+      disabled: !online || cards.length === 0 || busy,
+      onchange: (e) => {
+        state.bindCardId = e.target.value;
+        const nextCard = cards.find((c) => c.id === state.bindCardId);
+        state.bindBranch = nextCard?.branches?.[0]?.name || '';
+        renderBody();
+      },
+    }, cards.length > 0
+      ? cards.map((c) => createEl('option', {
+          value: c.id,
+          text: c.title,
+          selected: c.id === targetCardId ? 'selected' : null,
+        }))
+      : [createEl('option', { value: '', text: online ? '暂无角色卡' : '未连接' })]);
+
+    const resetTitleBtn = createEl('button', {
+      type: 'button',
+      class: `rp-btn rp-btn-soft rp-btn-sm${state.bindTitleTouched ? '' : ' is-hidden'}`,
+      text: '恢复推荐',
+      onclick: () => {
+        state.bindTitleTouched = false;
+        state.bindDisplayTitle = '';
+        const rec = computeRecommendedBindTitle(norm, {
+          cardId: targetCardId,
+          branch: targetBranch,
+          bindMode: state.bindMode,
+          newBranchName: state.bindNewBranchName,
+          convId: selectedConvId,
+        });
+        titleInput.value = rec;
+        titleInput.placeholder = rec || 'RP-卡名-档1';
+        resetTitleBtn.classList.add('is-hidden');
+      },
+    });
+
+    const titleInput = createEl('input', {
+      type: 'text',
+      class: 'rp-input',
+      placeholder: recommendedTitle || 'RP-卡名-档1',
+      value: displayTitleValue,
+      disabled: !online || busy,
+      oninput: (e) => {
+        state.bindDisplayTitle = e.target.value;
+        state.bindTitleTouched = true;
+        resetTitleBtn.classList.remove('is-hidden');
+      },
+    });
+
+    let branchFieldEl = null;
+    if (state.bindMode === 'new_branch') {
+      branchFieldEl = createEl('div', { class: 'rp-field' }, [
+        createEl('label', { class: 'rp-label', text: '新分支备注（可选）' }),
+        createEl('input', {
+          type: 'text',
+          class: 'rp-input',
+          placeholder: '如：成年开庭前',
+          value: state.bindNewBranchName,
+          disabled: !online || busy,
+          oninput: (e) => {
+            state.bindNewBranchName = e.target.value;
+            if (!state.bindTitleTouched) {
+              const nextRec = computeRecommendedBindTitle(norm, {
+                cardId: targetCardId,
+                branch: targetBranch,
+                bindMode: 'new_branch',
+                newBranchName: state.bindNewBranchName,
+                convId: selectedConvId,
+              });
+              titleInput.value = nextRec;
+              titleInput.placeholder = nextRec || 'RP-卡名-档1';
+            }
+          },
+        }),
+      ]);
+    } else {
+      const bindBranchSelect = createEl('select', {
+        class: 'rp-select',
+        disabled: !online || targetBranches.length === 0 || busy,
+        onchange: (e) => {
+          state.bindBranch = e.target.value;
+          renderBody();
+        },
+      }, targetBranches.length > 0
+        ? targetBranches.map((b) => createEl('option', {
+            value: b.name,
+            text: b.isFresh || b.turnCount === 0 ? `${b.name}（新开局）` : `${b.name}（已玩 ${b.turnCount} 轮）`,
+            selected: b.name === targetBranch ? 'selected' : null,
+          }))
+        : [createEl('option', { value: '', text: '暂无已有分支' })]);
+      branchFieldEl = createEl('div', { class: 'rp-field' }, [
+        createEl('label', { class: 'rp-label', text: '选择已有分支' }),
+        bindBranchSelect,
+      ]);
+    }
+
+    const bindSubmitBtn = createEl('button', {
+      type: 'button',
+      class: 'rp-btn rp-btn-primary rp-bind-submit-btn',
+      text: state.busyAction === 'bind_conversation' ? '绑定中...' : '确认绑定',
+      disabled: !online || busy || !selectedConvId || !targetCardId,
+      onclick: async () => {
+        if (!selectedConvId) {
+          showToast('请先选择一个对话', 'error');
+          return;
+        }
+        if (!targetCardId) {
+          showToast('请选择目标角色卡', 'error');
+          return;
+        }
+        if (state.bindMode !== 'new_branch' && !targetBranch) {
+          showToast('当前角色卡暂无已有分支，请切换到「新建独立分支」', 'error');
+          return;
+        }
+        const convObj = conversations.find((c) => c.id === selectedConvId);
+        const mode = state.bindMode === 'new_branch' ? 'new_branch' : 'resume';
+        const finalTitle = String(titleInput.value || '').trim();
+        const cleanNewBranch = String(state.bindNewBranchName || '').trim();
+        const ack = await runAction('bind_conversation', {
+          conversationId: selectedConvId,
+          conversationTitle: convObj?.title || '',
+          displayTitle: finalTitle,
+          note: mode === 'new_branch' ? cleanNewBranch : targetBranch,
+          cardId: targetCardId,
+          branch: mode === 'resume' ? targetBranch : '',
+          bindMode: mode,
+          newBranchName: mode === 'new_branch' ? cleanNewBranch : '',
+          memoryEnabled: true,
+        }, {
+          successToast: (res) => {
+            const shown = res?.data?.binding?.displayTitle || finalTitle || `${targetCardId} / ${res?.data?.binding?.branch || targetBranch}`;
+            return `已绑定：${shown}`;
+          },
+        });
+        if (ack) {
+          state.bindNewBranchName = '';
+          state.bindDisplayTitle = '';
+          state.bindTitleTouched = false;
+          renderBody();
+        }
+      },
+    });
+
+    const formEl = createEl('div', { class: 'rp-bind-form' }, [
+      createEl('div', { class: 'rp-bind-form-title', text: '绑定新对话' }),
+      createEl('div', { class: 'rp-field' }, [
+        createEl('label', { class: 'rp-label', text: '选择对话' }),
+        convSelect,
+      ]),
+      modeSeg,
+      createEl('div', { class: 'rp-field' }, [
+        createEl('label', { class: 'rp-label', text: '目标角色卡' }),
+        bindCardSelect,
+      ]),
+      branchFieldEl,
+      createEl('div', { class: 'rp-field' }, [
+        createEl('div', { class: 'rp-bind-title-head' }, [
+          createEl('label', { class: 'rp-label', text: '对话显示标题' }),
+          resetTitleBtn,
+        ]),
+        titleInput,
+      ]),
+      bindSubmitBtn,
+    ]);
+
+    return createEl('div', { class: 'rp-card' }, [
+      createEl('div', { class: 'rp-card-head' }, [
+        createEl('h3', { class: 'rp-card-title', text: '对话绑定管理' }),
+        createEl('button', {
+          type: 'button',
+          class: 'rp-btn rp-btn-soft rp-btn-sm',
+          text: state.busyAction === 'list_conversations' ? '刷新中...' : '刷新列表',
+          disabled: !online || busy,
+          onclick: () => {
+            runAction('list_conversations', { force: true }, {
+              successToast: '已刷新对话列表',
+            });
+          },
+        }),
+      ]),
+      boundListEl,
+      formEl,
+    ]);
+  }
+
   function renderCardsTab(container, norm) {
     const online = Boolean(state.bridgeWin);
+
+    container.appendChild(renderConversationBindingCard(norm, online));
 
     const cardSelect = createEl('select', {
       class: 'rp-select',
@@ -3429,7 +4078,7 @@
       try {
         JSON.parse(text);
       } catch {
-        showToast('文件不是有效的 JSON 格式', 'error');
+        showToast('文件格式不正确', 'error');
         return;
       }
       const norm = normalizeState(state.latestState);
@@ -3532,7 +4181,7 @@
       const importBtn = createEl('button', {
         type: 'button',
         class: 'rp-btn rp-btn-soft rp-btn-sm',
-        text: '导入 JSON',
+        text: '导入预设',
         disabled: !online || Boolean(state.busyAction),
         onclick: () => {
           if (fileInputEl) fileInputEl.click();
@@ -3846,7 +4495,7 @@
     const extEntries = [
       { name: 'igs-stage', info: norm.extensions.igsStage || p.igsStage },
       { name: 'trpg-table', info: norm.extensions.trpgTable || p.trpgTable },
-      { name: 'shujuku-agy', info: norm.extensions.shujukuAgy || p.shujukuAgy || norm.extensions.shujuku || p.shujuku },
+      { name: 'qingyi-db', info: norm.extensions.qingyiDb || p.qingyiDb || norm.extensions.shujukuAgy || p.shujukuAgy || norm.extensions.shujuku || p.shujuku },
       { name: 'oat-cream', info: norm.extensions.oatCream || p.oatCream },
     ];
 
@@ -4150,6 +4799,7 @@
       if (
         el.closest('#rp-core-capsule-host') ||
         el.closest('#shujuku-capsule-host') ||
+        el.closest('#qingyi-db-capsule-host') ||
         el.closest(`[${SWIPE_UI_ATTR}="1"]`) ||
         el.closest('nav, aside, header, footer, iframe') ||
         el.closest('.surface-composer, .surface-composer-card, [id="antigravity.agentSidePanelInputBox"]')
@@ -4292,6 +4942,7 @@
       if (
         el.closest('#rp-core-capsule-host') ||
         el.closest('#shujuku-capsule-host') ||
+        el.closest('#qingyi-db-capsule-host') ||
         el.closest(`[${SWIPE_UI_ATTR}="1"]`)
       ) {
         return false;
@@ -4632,6 +5283,7 @@
             if (
               target.id === 'rp-core-capsule-host' ||
               target.id === 'shujuku-capsule-host' ||
+              target.id === 'qingyi-db-capsule-host' ||
               (typeof target.closest === 'function' && target.closest(`[${SWIPE_UI_ATTR}="1"]`))
             ) {
               continue;
@@ -4875,7 +5527,7 @@
         swipeSession.quickRollbackDb = Boolean(e.target.checked);
       });
       const checkText = doc.createElement('span');
-      checkText.textContent = hasSnap ? '同时回滚奶龙数据库上一轮快照' : '当前分支暂无可回滚快照';
+      checkText.textContent = hasSnap ? '同时回滚轻忆数据库上一轮快照' : '当前分支暂无可回滚快照';
       checkLabel.appendChild(checkInput);
       checkLabel.appendChild(checkText);
       pop.appendChild(checkLabel);
