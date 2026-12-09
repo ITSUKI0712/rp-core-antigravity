@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         奶龙数据库胶囊
 // @namespace    rp-studio-shujuku-capsule
-// @version      0.1.4
+// @version      0.1.5
 // @description  Antigravity 网页端奶龙数据库浮层，接入底部胶囊栏查看编辑表格、切换模板与控制填表频率。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/shujuku-capsule.user.js
@@ -1013,21 +1013,23 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 7px;
-        min-height: 40px;
-        padding: 0 14px;
+        gap: 6px;
+        padding: 6px 12px;
         border-radius: 999px;
-        border: 1px solid var(--border-strong);
+        border: none;
         background: var(--bg-card);
-        color: var(--fg-strong);
-        box-shadow: var(--shadow-float);
+        background: color-mix(in srgb, var(--bg-card) 96%, transparent);
+        color: var(--fg-primary);
+        box-shadow: var(--cream-panel-shadow, 0 6px 18px rgba(0, 0, 0, 0.13));
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
         cursor: pointer;
         user-select: none;
         touch-action: none;
-        font-size: 13px;
-        font-weight: 600;
-        line-height: 1;
-        letter-spacing: 0.02em;
+        -webkit-tap-highlight-color: transparent;
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 1.4;
         transition: transform 0.15s ease, background 0.15s ease;
       }
 
@@ -1040,8 +1042,8 @@
       }
 
       .sj-fab-dot {
-        width: 8px;
-        height: 8px;
+        width: 7px;
+        height: 7px;
         border-radius: 50%;
         background: var(--fg-muted);
         flex-shrink: 0;
@@ -1050,17 +1052,17 @@
 
       .sj-fab-dot.is-online {
         background: var(--accent);
-        box-shadow: 0 0 0 3px var(--accent-soft);
+        box-shadow: 0 0 0 2px var(--accent-soft);
       }
 
       .sj-fab-badge {
-        min-width: 18px;
-        height: 18px;
-        padding: 0 5px;
+        min-width: 15px;
+        height: 15px;
+        padding: 0 4px;
         border-radius: 999px;
         background: var(--accent-soft);
         color: var(--accent-hover);
-        font-size: 11px;
+        font-size: 10px;
         font-weight: 600;
         display: inline-flex;
         align-items: center;

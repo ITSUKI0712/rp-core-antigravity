@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RP 中控胶囊
 // @namespace    rp-studio-rp-core-capsule
-// @version      0.4.0
+// @version      0.4.1
 // @description  Antigravity 网页端 RP 中控浮层，接入底部胶囊栏管理多对话绑定、模块开关、角色卡分支、预设与重 Roll 翻页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/rp-core-capsule.user.js
@@ -1142,20 +1142,23 @@
         z-index: 2147483645;
         display: inline-flex;
         align-items: center;
-        gap: 7px;
-        min-height: 40px;
-        padding: 0 14px;
+        gap: 6px;
+        padding: 6px 12px;
         border-radius: 999px;
-        border: 1px solid var(--border-strong);
+        border: none;
         background: var(--bg-card);
-        color: var(--fg-strong);
-        box-shadow: var(--shadow-float);
+        background: color-mix(in srgb, var(--bg-card) 96%, transparent);
+        color: var(--fg-primary);
+        box-shadow: var(--cream-panel-shadow, 0 6px 18px rgba(0, 0, 0, 0.13));
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
         cursor: pointer;
         user-select: none;
         touch-action: none;
-        font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.02em;
+        -webkit-tap-highlight-color: transparent;
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 1.4;
         transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
       }
 
@@ -1168,8 +1171,8 @@
       }
 
       .rp-fab-dot {
-        width: 8px;
-        height: 8px;
+        width: 7px;
+        height: 7px;
         border-radius: 50%;
         background: var(--fg-muted);
         flex-shrink: 0;
@@ -1178,17 +1181,18 @@
 
       .rp-fab-dot.is-online {
         background: var(--accent);
-        box-shadow: 0 0 0 3px var(--accent-soft);
+        box-shadow: 0 0 0 2px var(--accent-soft);
       }
 
       .rp-fab-badge {
-        max-width: 72px;
+        max-width: 68px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 11px;
+        font-size: 10px;
         font-weight: 500;
-        padding: 2px 7px;
+        line-height: 1.2;
+        padding: 1px 6px;
         border-radius: 999px;
         background: var(--accent-soft);
         color: var(--accent-hover);
