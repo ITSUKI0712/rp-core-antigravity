@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.4
+// @version      0.2.5
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -428,7 +428,7 @@
     return new Promise((resolve, reject) => {
       if (!state.bridgeWin) {
         pingBridge();
-        return reject(new Error('请先在侧栏打开一次「故事月台」建立免端口连接'));
+        return reject(new Error('请先打开一次故事月台侧栏'));
       }
       const requestId = `sp_${Date.now()}_${++reqSeq}`;
       const timer = setTimeout(() => {
@@ -700,7 +700,7 @@
           h('div', { className: 'igs-source-filter-head' },
             h('div', { className: 'igs-source-filter-title' }, '剧情 CG'),
           ),
-          igsSwitchNode('mEnabled', cfg.enabled, '开启自动剧情 CG', d.nai?.installed ? '引擎已就绪' : ''),
+          igsSwitchNode('mEnabled', cfg.enabled, '开启自动剧情 CG', d.nai?.installed ? '已就绪' : ''),
           h('div', { className: 'igs-stats-hero-actions' },
             h('button', { className: 'igs-settings-action is-active', 'data-quick': 'drawFloor', type: 'button' }, '为本楼补画 CG'),
             h('button', { className: 'igs-settings-action', 'data-quick': 'drawWait', type: 'button' }, '画一张过场图'),
@@ -1866,7 +1866,7 @@
             if (res?.ok) {
               if (res.state) state.data = res.state;
               renderDrawer();
-              showToast('已原地重画并加入 CG 库（旧图已保留）');
+              showToast('重画完成');
             } else {
               showToast(res?.error || '重画失败');
             }
