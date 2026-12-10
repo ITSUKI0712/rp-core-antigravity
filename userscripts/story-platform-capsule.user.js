@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台胶囊（月台）
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.1
+// @version      0.1.2
 // @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：平行控制剧情 CG（开关、概率张数、画师串下拉与模型、角色 DNA、固定衣柜、CG 库与防裂图看图）与预留语音（TTS）待开发页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -512,16 +512,16 @@
         .sp-p-nav { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:8px 12px; background:var(--sp-card); border-bottom:1px solid var(--sp-border); }
         .sp-p-tab { border:1px solid var(--sp-border); background:var(--sp-soft); color:var(--sp-text); border-radius:10px; padding:7px; font-weight:600; font-size:13px; cursor:pointer; }
         .sp-p-tab.is-active { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); }
-        .sp-s-nav { display:flex; gap:4px; padding:6px 12px; overflow-x:auto; border-bottom:1px solid var(--sp-border); }
-        .sp-s-tab { border:1px solid transparent; background:transparent; color:var(--sp-muted); border-radius:8px; padding:5px 9px; font-size:12px; white-space:nowrap; cursor:pointer; }
-        .sp-s-tab.is-active { background:var(--sp-card); color:var(--sp-text); border-color:var(--sp-border); font-weight:600; }
+        .sp-s-nav { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px; border-bottom:1px solid var(--sp-border); }
+        .sp-s-tab { flex:1 1 calc(33.33% - 6px); min-width:84px; border:1px solid var(--sp-border); background:var(--sp-card); color:var(--sp-text); border-radius:9px; padding:7px 8px; font-size:12.5px; font-weight:500; text-align:center; white-space:nowrap; cursor:pointer; }
+        .sp-s-tab.is-active { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); font-weight:600; }
         .sp-body { flex:1; overflow-y:auto; padding:10px 12px 24px; display:flex; flex-direction:column; gap:10px; }
         .sp-card { background:var(--sp-card); border:1px solid var(--sp-border); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
         .sp-card-title { font-weight:600; font-size:13px; }
         .sp-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
         .sp-grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
         .sp-field { display:flex; flex-direction:column; gap:3px; font-size:11.5px; color:var(--sp-muted); }
-        .sp-input, .sp-select, .sp-textarea { width:100%; border:1px solid var(--sp-border); background:var(--sp-bg); color:var(--sp-text); border-radius:8px; padding:6px 8px; font-size:12.5px; font-family:inherit; }
+        .sp-input, .sp-select, .sp-textarea { width:100%; border:1px solid rgba(118,141,113,.38); background:var(--sp-soft); color:var(--sp-text); border-radius:8px; padding:7px 9px; font-size:12.5px; font-family:inherit; }
         .sp-btn { border:1px solid var(--sp-border); background:var(--sp-soft); color:var(--sp-text); border-radius:8px; padding:6px 10px; font-size:12px; cursor:pointer; }
         .sp-btn-primary { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); }
         .sp-btn-danger { color:var(--sp-danger); border-color:rgba(180,74,57,.35); }
