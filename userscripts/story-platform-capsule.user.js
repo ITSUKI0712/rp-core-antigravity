@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.2
+// @version      0.2.3
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -279,6 +279,7 @@
     outfitEditScope: 'card',
     probeState: null,
     openFolds: { cg: true, nsfwCg: false, waitCg: false },
+    lastSyncSig: '',
     imgCache: new Map(),
     tokens: { ...CREAM_THEMES.sage },
   };
@@ -297,6 +298,57 @@
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  async function copyTextReliable(text) {
+    const str = String(text || '');
+    if (!str) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(str);
+        return true;
+      }
+    } catch { /* fallback below */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  async function dispatchChatAction(text, label = '生图') {
+    const str = String(text || '').trim();
+    if (!str) return;
+    if (state.bridgeWin) {
+      try {
+        const res = await sendBridgeAction('sendChat', { text: str });
+        if (res && res.mode === 'sent') {
+          toggleOpen(false);
+          showToast(`已发送${label}指令到当前对话`);
+          return;
+        }
+      } catch { /* fallback to clipboard */ }
+    }
+    const copied = await copyTextReliable(str);
+    if (copied) {
+      toggleOpen(false);
+      showToast(`已复制${label}指令，直接粘贴发送即可`);
+      return;
+    }
+    try {
+      window.prompt(`请复制以下${label}指令并发送：`, str);
+    } catch {
+      showToast('复制失败，请在侧栏操作');
+    }
   }
 
   function showToast(msg) {
@@ -677,22 +729,28 @@
             h('select', { id: 'mGlobalArtist' }, artistOptionNodes(d.nai?.artists, '', d.nai?.defaultArtistId, '不使用画师串')),
           ),
           igsSwitchNode('mPart', cfg.partitionEnabled, '分区画师串与模型'),
-          kinds.map(([k, title]) => {
-            const row = ov[k] || {};
-            return h('details', { className: 'igs-settings-advanced', 'data-fold': k, open: Boolean(state.openFolds[k]) },
-              h('summary', null, title, h('span', { className: 'igs-switch-note' }, row.artistName || '跟随全局')),
-              h('div', { className: 'igs-adv-body' },
-                h('label', { className: 'igs-settings-field' },
-                  h('span', null, '画师串'),
-                  h('select', { 'data-ov-artist': k }, artistOptionNodes(d.nai?.artists, row.artistName, row.artistId, '使用全局画师')),
+          h('div', { id: 'mPartList', className: 'igs-fold-list', hidden: !cfg.partitionEnabled },
+            kinds.map(([k, title]) => {
+              const row = ov[k] || {};
+              const isOpen = Boolean(state.openFolds[k]);
+              return h('div', { className: `igs-fold-card${isOpen ? ' is-open' : ''}`, 'data-fold': k },
+                h('button', { className: 'igs-fold-head', 'data-fold-toggle': k, type: 'button', 'aria-expanded': isOpen ? 'true' : 'false' },
+                  h('span', null, title),
+                  h('span', { className: 'igs-switch-note' }, row.artistName || '跟随全局'),
                 ),
-                h('div', { className: 'igs-source-filter-grid is-wide' },
-                  h('label', { className: 'igs-settings-field' }, h('span', null, '模型'), h('select', { 'data-ov-model': k }, modelOptionNodes(d.models, row.model))),
-                  h('label', { className: 'igs-settings-field' }, h('span', null, '尺寸'), h('select', { 'data-ov-size': k }, sizeOptionNodes(d.sizes, row.size || '1216x832'))),
+                h('div', { className: 'igs-adv-body', hidden: !isOpen },
+                  h('label', { className: 'igs-settings-field' },
+                    h('span', null, '画师串'),
+                    h('select', { 'data-ov-artist': k }, artistOptionNodes(d.nai?.artists, row.artistName, row.artistId, '使用全局画师')),
+                  ),
+                  h('div', { className: 'igs-source-filter-grid is-wide' },
+                    h('label', { className: 'igs-settings-field' }, h('span', null, '模型'), h('select', { 'data-ov-model': k }, modelOptionNodes(d.models, row.model))),
+                    h('label', { className: 'igs-settings-field' }, h('span', null, '尺寸'), h('select', { 'data-ov-size': k }, sizeOptionNodes(d.sizes, row.size || '1216x832'))),
+                  ),
                 ),
-              ),
-            );
-          }),
+              );
+            }),
+          ),
         ),
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-title' }, '构图方案、等待图与重绘'),
@@ -1064,10 +1122,13 @@
     if (subNav) subNav.hidden = state.module !== 'cg';
     shadowRoot.querySelectorAll('.igs-page-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === state.cgTab));
     const body = shadowRoot.getElementById('spBody');
+    const scroller = shadowRoot.querySelector('.igs-settings-content');
+    const prevScroll = scroller ? scroller.scrollTop : 0;
     if (body) {
       setNodeChildren(body, renderDrawerBody());
       if (state.module === 'cg' && state.cgTab === 'gallery') hydrateDrawerThumbs();
     }
+    if (scroller && prevScroll > 0) scroller.scrollTop = prevScroll;
   }
 
   const SHADOW_CSS = `
@@ -1132,12 +1193,13 @@
         .igs-settings-field { display:flex; flex-direction:column; gap:5px; min-width:0; font-size:12px; color:var(--igs-settings-ink-3); }
         .igs-settings-field input, .igs-settings-field select, .igs-settings-field textarea, .sp-head-sel { width:100%; border:0; background:var(--igs-settings-field); color:var(--igs-settings-ink); border-radius:6px; padding:8px 10px; font:inherit; font-size:12.5px; outline:none; }
         .igs-settings-field input:focus, .igs-settings-field select:focus, .igs-settings-field textarea:focus { background:var(--igs-settings-raised); }
-        details.igs-settings-advanced { border:0; border-radius:6px; background:var(--igs-settings-field); }
-        details.igs-settings-advanced[open] { padding-bottom:12px; }
-        details.igs-settings-advanced > summary { display:flex; align-items:center; gap:8px; padding:9px 12px; font-size:12.5px; font-weight:500; color:var(--igs-settings-ink-2); cursor:pointer; list-style:none; }
+        .igs-fold-list { display:flex; flex-direction:column; gap:10px; }
+        .igs-fold-card, details.igs-settings-advanced { display:block; border:0; border-radius:6px; background:var(--igs-settings-field); }
+        .igs-fold-card.is-open, details.igs-settings-advanced[open] { padding-bottom:12px; }
+        .igs-fold-head, details.igs-settings-advanced > summary { width:100%; border:0; background:transparent; display:flex; align-items:center; gap:8px; padding:9px 12px; font:inherit; font-size:12.5px; font-weight:500; color:var(--igs-settings-ink-2); text-align:left; cursor:pointer; list-style:none; }
         details.igs-settings-advanced > summary::-webkit-details-marker { display:none; }
-        details.igs-settings-advanced > summary::after { content:""; width:6px; height:6px; margin-left:6px; border-right:1.5px solid var(--igs-settings-ink-3); border-bottom:1.5px solid var(--igs-settings-ink-3); transform:rotate(-45deg); transition:transform .15s; }
-        details.igs-settings-advanced[open] > summary::after { transform:rotate(45deg); }
+        .igs-fold-head::after, details.igs-settings-advanced > summary::after { content:""; flex-shrink:0; width:6px; height:6px; margin-left:6px; border-right:1.5px solid var(--igs-settings-ink-3); border-bottom:1.5px solid var(--igs-settings-ink-3); transform:rotate(-45deg); transition:transform .15s; }
+        .igs-fold-card.is-open > .igs-fold-head::after, details.igs-settings-advanced[open] > summary::after { transform:rotate(45deg); }
         .igs-adv-body { padding:2px 12px 0; display:flex; flex-direction:column; gap:8px; }
         .igs-adv-body select, .igs-adv-body input { background:var(--igs-settings-surface); }
         .igs-trait-row { display:flex; flex-wrap:wrap; gap:6px; }
@@ -1414,7 +1476,7 @@
         renderDrawer();
       } else {
         for (const k of ['cg', 'nsfwCg', 'waitCg']) {
-          const noteEl = shadowRoot.querySelector(`details[data-fold="${k}"] > summary .igs-switch-note`);
+          const noteEl = shadowRoot.querySelector(`.igs-fold-card[data-fold="${k}"] > .igs-fold-head .igs-switch-note`);
           if (noteEl) noteEl.textContent = overrides[k]?.artistName || '跟随全局';
         }
       }
@@ -1541,6 +1603,10 @@
           || el.id === 'mProb' || el.id === 'mMax' || el.id === 'mNsfwCount' || el.id === 'mMinChars' || el.id === 'mConsStr'
           || el.hasAttribute('data-ov-artist') || el.hasAttribute('data-ov-model') || el.hasAttribute('data-ov-size');
         if (isCtrl) {
+          if (el.id === 'mPart') {
+            const listEl = q('mPartList');
+            if (listEl) listEl.hidden = !el.checked;
+          }
           scheduleAutoSave(() => saveControlNow({
             fromGlobalArtist: el.id === 'mGlobalArtist',
             rerender: el.id === 'mGlobalArtist',
@@ -1611,6 +1677,19 @@
       if (!t) return;
       const saveName = state.data?.activeSave || '';
       try {
+        if (t.dataset.foldToggle) {
+          const key = t.dataset.foldToggle;
+          const nextOpen = !state.openFolds[key];
+          state.openFolds[key] = nextOpen;
+          const card = t.closest('.igs-fold-card');
+          if (card) {
+            card.classList.toggle('is-open', nextOpen);
+            t.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+            const body = card.querySelector('.igs-adv-body');
+            if (body) body.hidden = !nextOpen;
+          }
+          return;
+        }
         if (t.dataset.retry) {
           pingBridge();
           state.data = await sendBridgeAction('getState', {});
@@ -1618,13 +1697,11 @@
           return;
         }
         if (t.dataset.quick === 'drawFloor') {
-          await sendBridgeAction('sendChat', { text: `请使用 cg-director 为当前周目「${saveName}」的上一楼完整正文手动补画剧情 CG（加 --manual），收到 cgIds 后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。` });
-          toggleOpen(false);
+          await dispatchChatAction(`请使用 cg-director 为当前周目「${saveName}」的上一楼完整正文手动补画剧情 CG（加 --manual），收到 cgIds 后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。`, '补画');
           return;
         }
         if (t.dataset.quick === 'drawWait') {
-          await sendBridgeAction('sendChat', { text: `请为周目「${saveName}」生成一张过场等待 CG（先运行 cg-bridge.mjs wait-cg ${saveName} 再调 nai_generate），出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。` });
-          toggleOpen(false);
+          await dispatchChatAction(`请为周目「${saveName}」生成一张过场等待 CG（先运行 cg-bridge.mjs wait-cg ${saveName} 再调 nai_generate），出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。`, '过场图');
           return;
         }
         if (t.dataset.jumpTab) { flushAutoSave(); state.cgTab = t.dataset.jumpTab; renderDrawer(); return; }
@@ -1781,8 +1858,7 @@
         if (t.dataset.gReroll) {
           const g = (state.data?.gallery || []).find((x) => x.id === t.dataset.gReroll);
           if (g?.imageBlock) {
-            await sendBridgeAction('sendChat', { text: `请使用 nai_generate 按原提示词换随机种子重画这张剧情 CG，出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）：\n${g.imageBlock}` });
-            toggleOpen(false);
+            await dispatchChatAction(`请使用 nai_generate 按原提示词换随机种子重画这张剧情 CG，出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）：\n${g.imageBlock}`, '重画');
           }
           return;
         }
@@ -1842,10 +1918,19 @@
     }
     if (d.type === 'story-platform-sync') {
       if (event.source && event.source !== window && event.source !== PAGE_WIN) state.bridgeWin = event.source;
+      const hadData = Boolean(state.data);
+      const nextSig = (() => { try { return JSON.stringify(d.state); } catch { return String(Date.now()); } })();
       state.data = d.state;
       syncFabVisibility();
       registerWithQrDock();
-      if (state.open) renderDrawer();
+      const activeEl = shadowRoot?.activeElement;
+      const editingNow = activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName);
+      if (state.open && (!hadData || (nextSig !== state.lastSyncSig && !editingNow))) {
+        state.lastSyncSig = nextSig;
+        renderDrawer();
+      } else {
+        state.lastSyncSig = nextSig;
+      }
       return;
     }
     if (d.type === 'story-platform-action-result' && d.requestId) {
