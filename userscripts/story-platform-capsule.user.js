@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         故事月台胶囊（月台）
+// @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.6
-// @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：复刻原版 IGS 无描边平面 UI，支持跟随鼠尾草皮肤台或自选皮肤、无端口 NAI 连接与查额度、全局/本卡双层角色与衣柜管理。
+// @version      0.1.7
+// @description  Antigravity 手机/网页端「故事月台」浮层：复刻原版 IGS 无描边平面 UI，支持跟随鼠尾草皮肤台或自选皮肤、无端口 NAI 连接与查额度、全局/本卡双层角色与衣柜管理。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -13,6 +13,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // ==/UserScript==
 
 (function () {
@@ -21,6 +22,10 @@
   if (window.top !== window.self) return;
   if (window.__STORY_PLATFORM_CAPSULE_LOADED__) return;
   window.__STORY_PLATFORM_CAPSULE_LOADED__ = true;
+
+  const PAGE_WIN = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
+  const HAS_UNSAFE_WIN = typeof unsafeWindow !== 'undefined' && unsafeWindow !== window;
+  let lastDockActionTs = 0;
 
   const ACTION_TIMEOUT_MS = 18000;
   const DOCK_FALLBACK_DELAY_MS = 3000;
@@ -161,13 +166,26 @@
     toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
   }
 
+  function collectAllIframes(root, out = [], depth = 0) {
+    if (!root || depth > 5) return out;
+    let frames = [];
+    try { frames = Array.from(root.querySelectorAll('iframe')); } catch { /* ignore */ }
+    for (const f of frames) out.push(f);
+    let allEls = [];
+    try { allEls = Array.from(root.querySelectorAll('*')); } catch { /* ignore */ }
+    for (const el of allEls) {
+      if (el.shadowRoot) collectAllIframes(el.shadowRoot, out, depth + 1);
+    }
+    return out;
+  }
+
   function postToChildFrames(msg, rootDoc = document, depth = 0) {
     if (depth > 4 || !rootDoc) return;
-    const frames = rootDoc.querySelectorAll('iframe');
+    const frames = collectAllIframes(rootDoc, [], 0);
     for (const f of frames) {
       try {
         const cw = f.contentWindow;
-        if (cw && cw !== window) {
+        if (cw && cw !== window && cw !== PAGE_WIN) {
           cw.postMessage(msg, '*');
           try { if (cw.document) postToChildFrames(msg, cw.document, depth + 1); } catch { /* cross-origin */ }
         }
@@ -189,8 +207,11 @@
       badge: pendingOutfits,
       icon: '',
     };
-    try { if (state.qrDockWin && state.qrDockWin !== window) state.qrDockWin.postMessage(payload, '*'); } catch { /* ignore */ }
+    try { if (state.qrDockWin && state.qrDockWin !== window && state.qrDockWin !== PAGE_WIN) state.qrDockWin.postMessage(payload, '*'); } catch { /* ignore */ }
     try { window.postMessage(payload, '*'); } catch { /* ignore */ }
+    if (HAS_UNSAFE_WIN) {
+      try { PAGE_WIN.postMessage(payload, '*'); } catch { /* ignore */ }
+    }
     postToChildFrames(payload);
   }
 
@@ -370,7 +391,10 @@
 
   function toggleOpen(force) {
     state.open = typeof force === 'boolean' ? force : !state.open;
-    if (drawerBackdrop) drawerBackdrop.hidden = !state.open;
+    if (drawerBackdrop) {
+      drawerBackdrop.hidden = !state.open;
+      drawerBackdrop.style.display = state.open ? 'flex' : 'none';
+    }
     if (state.open) {
       pingBridge();
       if (state.bridgeWin && !state.data) {
@@ -853,8 +877,6 @@
     if (sel && state.data) {
       sel.innerHTML = (state.data.saves || []).map((s) => `<option value="${esc(s.saveName)}" ${s.saveName === state.data.activeSave ? 'selected' : ''}>${esc(s.saveName)}</option>`).join('') || '<option value="">无周目</option>';
     }
-    const badge = shadowRoot.getElementById('spModBadge');
-    if (badge) badge.textContent = state.module === 'tts' ? '语音 TTS' : '剧情 CG';
     shadowRoot.querySelectorAll('.igs-settings-nav-item').forEach((b) => b.classList.toggle('is-active', b.dataset.mod === state.module));
     const subNav = shadowRoot.getElementById('spSubNav');
     if (subNav) subNav.hidden = state.module !== 'cg';
@@ -983,7 +1005,6 @@
             <button id="spNavBtn" type="button" class="igs-settings-nav-toggle" aria-label="分类菜单"><i></i></button>
             <button id="spTitleBtn" type="button" class="igs-title-btn">
               <span class="igs-settings-title">故事月台</span>
-              <span id="spModBadge" class="igs-cat-pill">剧情 CG</span>
             </button>
             <div style="flex:1;"></div>
             <select id="spSaveSel" class="sp-head-sel" style="width:auto;max-width:118px;height:30px;padding:0 8px;font-size:12px;"></select>
@@ -1369,17 +1390,20 @@
     });
   }
 
-  window.addEventListener('message', (event) => {
+  function handleWindowMessage(event) {
     const d = event?.data;
     if (!d || typeof d !== 'object') return;
     if (d.type === 'agy-qr-dock-status') {
       state.qrDockActive = Boolean(d.active);
-      if (event.source && event.source !== window) state.qrDockWin = event.source;
+      if (event.source && event.source !== window && event.source !== PAGE_WIN) state.qrDockWin = event.source;
       if (fabBtn) fabBtn.hidden = state.qrDockActive;
       if (state.qrDockActive) registerWithQrDock();
       return;
     }
     if (d.type === 'agy-qr-dock-action' && d.id === 'story-platform') {
+      const now = Date.now();
+      if (now - lastDockActionTs < 140) return;
+      lastDockActionTs = now;
       if (d.action === 'open') toggleOpen(true);
       else if (d.action === 'close') toggleOpen(false);
       else toggleOpen();
@@ -1398,17 +1422,17 @@
       return;
     }
     if (d.type === 'story-platform-bridge-hello') {
-      if (event.source && event.source !== window) state.bridgeWin = event.source;
+      if (event.source && event.source !== window && event.source !== PAGE_WIN) state.bridgeWin = event.source;
       try {
         if (state.bridgeWin) {
-          state.bridgeWin.postMessage({ type: 'story-platform-host-ready', version: '1.0.0' }, '*');
+          state.bridgeWin.postMessage({ type: 'story-platform-host-ready', version: '1.1.0' }, '*');
         }
       } catch { /* ignore */ }
       registerWithQrDock();
       return;
     }
     if (d.type === 'story-platform-sync') {
-      if (event.source && event.source !== window) state.bridgeWin = event.source;
+      if (event.source && event.source !== window && event.source !== PAGE_WIN) state.bridgeWin = event.source;
       state.data = d.state;
       registerWithQrDock();
       if (state.open) renderDrawer();
@@ -1422,10 +1446,17 @@
       if (d.ok) p.resolve(d.result);
       else p.reject(new Error(d.error || '执行失败'));
     }
-  });
+  }
+
+  window.addEventListener('message', handleWindowMessage);
+  if (HAS_UNSAFE_WIN) {
+    try { PAGE_WIN.addEventListener('message', handleWindowMessage); } catch { /* ignore */ }
+  }
 
   mountUi();
-  if (window.__AGY_CREAM_LATEST__) syncCreamMessage(window.__AGY_CREAM_LATEST__);
+  if (PAGE_WIN.__AGY_CREAM_LATEST__ || window.__AGY_CREAM_LATEST__) {
+    syncCreamMessage(PAGE_WIN.__AGY_CREAM_LATEST__ || window.__AGY_CREAM_LATEST__);
+  }
   applyEffectiveSkin();
   requestCreamTheme();
   registerWithQrDock();
@@ -1452,6 +1483,6 @@
   }, DOCK_FALLBACK_DELAY_MS);
 
   if (typeof GM_registerMenuCommand === 'function') {
-    GM_registerMenuCommand('打开故事月台（月台）', () => toggleOpen(true));
+    GM_registerMenuCommand('打开故事月台', () => toggleOpen(true));
   }
 })();
