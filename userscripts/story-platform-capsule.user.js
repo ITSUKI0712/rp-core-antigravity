@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台胶囊（月台）
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.2
+// @version      0.1.3
 // @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：平行控制剧情 CG（开关、概率张数、画师串下拉与模型、角色 DNA、固定衣柜、CG 库与防裂图看图）与预留语音（TTS）待开发页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -38,14 +38,22 @@
     selectedWardrobeChar: '',
     imgCache: new Map(),
     theme: {
-      bgPage: '#FAF6EE',
-      bgCard: '#FDFBF6',
-      bgSoft: '#F3EFE4',
-      fgPrimary: '#2F332F',
-      fgSecondary: '#767E76',
-      border: 'rgba(118, 141, 113, 0.24)',
+      mode: 'light',
+      bgPage: '#F6F1E5',
+      bgCard: '#FDFBF7',
+      bgSoft: '#F1ECE0',
+      bgOat: '#E6DFCE',
+      inputBg: 'rgba(235, 229, 213, 0.58)',
+      fgPrimary: '#2F342F',
+      fgStrong: '#1F241F',
+      fgSecondary: '#727A72',
+      border: 'rgba(118, 141, 113, 0.22)',
+      borderStrong: 'rgba(118, 141, 113, 0.36)',
       accent: '#768D71',
+      accentHover: '#63795E',
       accentFg: '#FFFFFF',
+      accentSoft: 'rgba(118, 141, 113, 0.15)',
+      toggleOffBg: 'rgba(110, 120, 108, 0.28)',
       danger: '#B44A39',
     },
   };
@@ -185,14 +193,23 @@
     const host = shadowRoot?.host;
     if (!host) return;
     const t = state.theme;
+    const isDark = t.mode === 'dark';
     host.style.setProperty('--sp-bg', t.bgPage);
     host.style.setProperty('--sp-card', t.bgCard);
     host.style.setProperty('--sp-soft', t.bgSoft);
+    host.style.setProperty('--sp-oat', t.bgOat || t.bgHoverDeep || (isDark ? '#121417' : '#E6DFCE'));
+    host.style.setProperty('--sp-input-bg', t.inputBg || (isDark ? 'rgba(18,20,24,0.72)' : 'rgba(235,229,213,0.58)'));
     host.style.setProperty('--sp-text', t.fgPrimary);
+    host.style.setProperty('--sp-strong', t.fgStrong || t.fgPrimary);
     host.style.setProperty('--sp-muted', t.fgSecondary);
     host.style.setProperty('--sp-border', t.border);
+    host.style.setProperty('--sp-border-strong', t.borderStrong || t.border);
     host.style.setProperty('--sp-accent', t.accent);
+    host.style.setProperty('--sp-accent-hover', t.accentHover || t.accent);
+    host.style.setProperty('--sp-accent-strong', isDark ? (t.fgStrong || t.accent) : '#4A6046');
     host.style.setProperty('--sp-accent-fg', t.accentFg || '#FFFFFF');
+    host.style.setProperty('--sp-accent-soft', t.accentSoft || 'rgba(118, 141, 113, 0.15)');
+    host.style.setProperty('--sp-toggle-off', t.toggleOffBg || 'rgba(110, 120, 108, 0.28)');
     host.style.setProperty('--sp-danger', t.danger || '#B44A39');
   }
 
@@ -264,16 +281,19 @@
       return `
         <div class="sp-card">
           <div class="sp-row">
-            <label class="sp-switch"><input id="mEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''}/><span>开启自动剧情 CG</span></label>
-            <div class="sp-chips">
-              <button class="sp-chip ${state.scope === 'save' ? 'is-active' : ''}" data-scope="save" type="button">当前周目</button>
-              <button class="sp-chip ${state.scope === 'global' ? 'is-active' : ''}" data-scope="global" type="button">全局</button>
+            <span class="sp-card-title">剧情 CG 总控</span>
+            <div class="sp-scope-seg">
+              <button class="sp-scope-btn ${state.scope === 'save' ? 'is-active' : ''}" data-scope="save" type="button">当前周目</button>
+              <button class="sp-scope-btn ${state.scope === 'global' ? 'is-active' : ''}" data-scope="global" type="button">全局默认</button>
             </div>
           </div>
-          <div class="sp-actions">
+          <div class="sp-status-bar">
+            <label class="sp-switch"><input id="mEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''}/><span>开启自动剧情 CG</span></label>
+            <span class="sp-status-pill ${d.nai?.installed ? 'is-ok' : ''}">${d.nai?.installed ? '出图已就绪' : '未检出引擎'}</span>
+          </div>
+          <div class="sp-actions-grid">
             <button class="sp-btn sp-btn-primary" data-quick="drawFloor" type="button">为本楼补画 CG</button>
             <button class="sp-btn" data-quick="drawWait" type="button">画一张过场图</button>
-            <button class="sp-btn" data-quick="openStudio" type="button">打开画师与接口台</button>
           </div>
         </div>
 
@@ -300,7 +320,7 @@
           ${kinds.map(([k, title]) => {
             const row = ov[k] || {};
             return `
-              <div class="sp-block">
+              <div class="sp-sub-group">
                 <div class="sp-block-title">${title}</div>
                 <label class="sp-field"><span>画师串</span><select class="sp-select" data-ov-artist="${k}">${artistOptionsHtml(d.nai?.artists, row.artistName, row.artistId, '使用全局画师')}</select></label>
                 <div class="sp-grid-2">
@@ -309,6 +329,10 @@
                 </div>
               </div>`;
           }).join('')}
+          <div class="sp-row">
+            <span class="sp-muted">桌面端可打开完整画师库与接口台</span>
+            <button class="sp-btn sp-btn-sm" data-quick="openStudio" type="button">桌面画师与接口台</button>
+          </div>
         </div>
 
         <div class="sp-card">
@@ -485,7 +509,7 @@
     }
     shadowRoot.querySelectorAll('.sp-p-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.mod === state.module));
     const subNav = shadowRoot.getElementById('spSubNav');
-    if (subNav) subNav.style.display = state.module === 'cg' ? 'flex' : 'none';
+    if (subNav) subNav.hidden = state.module !== 'cg';
     shadowRoot.querySelectorAll('.sp-s-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === state.cgTab));
     const body = shadowRoot.getElementById('spBody');
     if (body) {
@@ -500,68 +524,100 @@
     shadowRoot = host.attachShadow({ mode: 'open' });
     shadowRoot.innerHTML = `
       <style>
-        :host { --sp-bg:#FAF6EE; --sp-card:#FDFBF6; --sp-soft:#F3EFE4; --sp-text:#2F332F; --sp-muted:#767E76; --sp-border:rgba(118,141,113,.24); --sp-accent:#768D71; --sp-accent-fg:#fff; --sp-danger:#B44A39; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; }
+        :host { --sp-bg:#F6F1E5; --sp-card:#FDFBF7; --sp-soft:#F1ECE0; --sp-oat:#E6DFCE; --sp-input-bg:rgba(235,229,213,.58); --sp-text:#2F342F; --sp-strong:#1F241F; --sp-muted:#727A72; --sp-border:rgba(118,141,113,.22); --sp-border-strong:rgba(118,141,113,.36); --sp-accent:#768D71; --sp-accent-hover:#63795E; --sp-accent-strong:#4A6046; --sp-accent-fg:#fff; --sp-accent-soft:rgba(118,141,113,.15); --sp-toggle-off:rgba(110,120,108,.28); --sp-danger:#B44A39; font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,BlinkMacSystemFont,sans-serif; }
         * { box-sizing:border-box; }
-        .sp-fab { position:fixed; right:14px; bottom:78px; z-index:2147483000; border:1px solid var(--sp-border); background:var(--sp-card); color:var(--sp-text); border-radius:999px; padding:8px 14px; font-size:13px; font-weight:600; box-shadow:0 6px 20px rgba(0,0,0,.14); cursor:pointer; }
-        .sp-fab[hidden] { display:none; }
-        .sp-backdrop { position:fixed; inset:0; z-index:2147483100; background:rgba(0,0,0,.35); display:flex; align-items:flex-end; justify-content:center; }
-        .sp-backdrop[hidden] { display:none; }
-        .sp-sheet { width:min(520px, 100vw); max-height:86vh; background:var(--sp-bg); color:var(--sp-text); border-radius:18px 18px 0 0; border-top:1px solid var(--sp-border); display:flex; flex-direction:column; overflow:hidden; font-size:13px; }
-        .sp-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; background:var(--sp-card); border-bottom:1px solid var(--sp-border); }
-        .sp-title { font-weight:700; font-size:14px; }
-        .sp-p-nav { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:8px 12px; background:var(--sp-card); border-bottom:1px solid var(--sp-border); }
-        .sp-p-tab { border:1px solid var(--sp-border); background:var(--sp-soft); color:var(--sp-text); border-radius:10px; padding:7px; font-weight:600; font-size:13px; cursor:pointer; }
-        .sp-p-tab.is-active { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); }
-        .sp-s-nav { display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px; border-bottom:1px solid var(--sp-border); }
-        .sp-s-tab { flex:1 1 calc(33.33% - 6px); min-width:84px; border:1px solid var(--sp-border); background:var(--sp-card); color:var(--sp-text); border-radius:9px; padding:7px 8px; font-size:12.5px; font-weight:500; text-align:center; white-space:nowrap; cursor:pointer; }
-        .sp-s-tab.is-active { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); font-weight:600; }
-        .sp-body { flex:1; overflow-y:auto; padding:10px 12px 24px; display:flex; flex-direction:column; gap:10px; }
-        .sp-card { background:var(--sp-card); border:1px solid var(--sp-border); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
-        .sp-card-title { font-weight:600; font-size:13px; }
+        [hidden] { display:none !important; }
+        .sp-fab { position:fixed; right:14px; bottom:78px; z-index:2147483000; border:1px solid var(--sp-border-strong); background:var(--sp-card); color:var(--sp-strong); border-radius:999px; padding:8px 14px; font-size:13px; font-weight:700; box-shadow:0 6px 20px rgba(0,0,0,.14); cursor:pointer; }
+        .sp-backdrop { position:fixed; inset:0; z-index:2147483100; background:rgba(0,0,0,.38); display:flex; align-items:flex-end; justify-content:center; }
+        .sp-sheet { width:min(520px, 100vw); max-height:87vh; background:var(--sp-bg); color:var(--sp-text); border-radius:18px 18px 0 0; border-top:1px solid var(--sp-border-strong); box-shadow:0 -8px 28px rgba(0,0,0,.16); display:flex; flex-direction:column; overflow:hidden; font-size:13px; }
+        .sp-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px 9px; background:var(--sp-card); border-bottom:1px solid var(--sp-border); }
+        .sp-brand { display:flex; align-items:center; gap:7px; }
+        .sp-brand-mark { width:24px; height:24px; border-radius:7px; background:var(--sp-accent-soft); border:1px solid var(--sp-border-strong); color:var(--sp-accent-strong); font-weight:700; font-size:11.5px; display:inline-flex; align-items:center; justify-content:center; }
+        .sp-title { font-weight:700; font-size:14px; color:var(--sp-strong); }
+        /* L1: 一级通栏底线文件夹大页签 */
+        .sp-p-nav { display:grid; grid-template-columns:1fr 1fr; padding:0 12px; background:var(--sp-card); border-bottom:1px solid var(--sp-border-strong); }
+        .sp-p-tab { appearance:none; position:relative; border:none; background:transparent; color:var(--sp-muted); padding:10px 8px 11px; font-weight:600; font-size:13.5px; font-family:inherit; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; }
+        .sp-p-dot { width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.35; }
+        .sp-p-tab.is-active { color:var(--sp-strong); font-weight:700; background:linear-gradient(180deg, transparent 35%, var(--sp-accent-soft) 100%); }
+        .sp-p-tab.is-active .sp-p-dot { background:var(--sp-accent); opacity:1; transform:scale(1.15); }
+        .sp-p-tab.is-active::after { content:""; position:absolute; left:16px; right:16px; bottom:0; height:3px; border-radius:3px 3px 0 0; background:var(--sp-accent); }
+        .sp-tag-soon { font-size:10px; padding:1px 6px; border-radius:999px; background:var(--sp-soft); border:1px solid var(--sp-border); color:var(--sp-muted); font-weight:500; }
+        /* L2: 二级单行 5 等分凹槽托盘 + 浮起白卡 */
+        .sp-s-wrap { padding:9px 12px 3px; background:var(--sp-bg); }
+        .sp-s-nav { display:grid; grid-template-columns:repeat(5, 1fr); gap:3px; padding:3px; border-radius:11px; background:var(--sp-oat); border:1px solid var(--sp-border-strong); }
+        .sp-s-tab { appearance:none; border:1px solid transparent; background:transparent; color:var(--sp-muted); border-radius:8px; padding:6px 2px; font-family:inherit; font-size:12px; font-weight:600; line-height:1.2; text-align:center; white-space:nowrap; cursor:pointer; }
+        .sp-s-tab.is-active { background:var(--sp-card); color:var(--sp-accent-strong); border-color:var(--sp-border); font-weight:700; box-shadow:0 1px 4px rgba(32,40,31,.12); }
+        /* 内容区与清晰卡片 */
+        .sp-body { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:8px 12px 24px; display:flex; flex-direction:column; gap:10px; }
+        .sp-card { background:var(--sp-card); border:1px solid var(--sp-border-strong); border-radius:13px; padding:11px 12px; box-shadow:0 2px 8px rgba(42,52,41,.06); display:flex; flex-direction:column; gap:9px; }
+        .sp-card-title { font-weight:700; font-size:13px; color:var(--sp-strong); display:inline-flex; align-items:center; gap:7px; }
+        .sp-card-title::before { content:""; width:3px; height:13px; border-radius:2px; background:var(--sp-accent); display:inline-block; }
+        .sp-status-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border-radius:9px; background:var(--sp-soft); border:1px solid var(--sp-border); }
+        .sp-status-pill { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--sp-muted); white-space:nowrap; }
+        .sp-status-pill.is-ok { color:var(--sp-accent-strong); font-weight:600; }
+        .sp-status-pill::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
+        /* L3: 迷你作用域滑块 & 角色软标签 */
+        .sp-scope-seg { display:inline-grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; padding:2px; border-radius:999px; background:var(--sp-oat); border:1px solid var(--sp-border); }
+        .sp-scope-btn { appearance:none; border:none; background:transparent; color:var(--sp-muted); border-radius:999px; padding:3px 9px; font-family:inherit; font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
+        .sp-scope-btn.is-active { background:var(--sp-card); color:var(--sp-accent-strong); box-shadow:0 1px 3px rgba(0,0,0,.10); }
+        .sp-chips { display:flex; flex-wrap:wrap; gap:6px; }
+        .sp-chip { appearance:none; border:1px solid var(--sp-border-strong); background:var(--sp-soft); color:var(--sp-text); border-radius:8px; padding:4px 10px; font-family:inherit; font-size:12px; font-weight:500; cursor:pointer; }
+        .sp-chip.is-active { background:var(--sp-accent-soft); color:var(--sp-accent-strong); border-color:var(--sp-accent); font-weight:700; }
+        /* 表单与圆角拨动开关 */
         .sp-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
         .sp-grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-        .sp-field { display:flex; flex-direction:column; gap:3px; font-size:11.5px; color:var(--sp-muted); }
-        .sp-input, .sp-select, .sp-textarea { width:100%; border:1px solid rgba(118,141,113,.38); background:var(--sp-soft); color:var(--sp-text); border-radius:8px; padding:7px 9px; font-size:12.5px; font-family:inherit; }
-        .sp-btn { border:1px solid var(--sp-border); background:var(--sp-soft); color:var(--sp-text); border-radius:8px; padding:6px 10px; font-size:12px; cursor:pointer; }
-        .sp-btn-primary { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); }
-        .sp-btn-danger { color:var(--sp-danger); border-color:rgba(180,74,57,.35); }
+        .sp-field { display:flex; flex-direction:column; gap:4px; font-size:11.5px; color:var(--sp-muted); min-width:0; }
+        .sp-sub-group { padding:8px 10px; border-radius:10px; background:var(--sp-soft); border:1px solid var(--sp-border); display:flex; flex-direction:column; gap:6px; }
+        .sp-input, .sp-select, .sp-textarea { width:100%; border:1px solid var(--sp-border-strong); background:var(--sp-input-bg); color:var(--sp-strong); border-radius:8px; padding:7px 9px; font-size:12.5px; font-family:inherit; outline:none; }
+        .sp-input:focus, .sp-select:focus, .sp-textarea:focus { border-color:var(--sp-accent); background:var(--sp-card); }
+        .sp-switch { display:inline-flex; align-items:center; gap:7px; font-size:12.5px; font-weight:500; color:var(--sp-strong); cursor:pointer; }
+        .sp-switch input[type="checkbox"] { appearance:none; -webkit-appearance:none; width:34px; height:19px; border-radius:999px; background:var(--sp-toggle-off); position:relative; cursor:pointer; flex-shrink:0; margin:0; transition:background .18s ease; }
+        .sp-switch input[type="checkbox"]::after { content:""; position:absolute; top:2px; left:2px; width:15px; height:15px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.22); transition:transform .18s ease; }
+        .sp-switch input[type="checkbox"]:checked { background:var(--sp-accent); }
+        .sp-switch input[type="checkbox"]:checked::after { transform:translateX(15px); }
+        /* L4: 操作按钮 */
+        .sp-btn { appearance:none; border:1px solid var(--sp-border-strong); background:var(--sp-card); color:var(--sp-strong); border-radius:9px; padding:7px 11px; font-family:inherit; font-size:12.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
+        .sp-btn-sm { padding:4px 9px; font-size:11.5px; border-radius:7px; }
+        .sp-btn-primary { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); box-shadow:0 2px 6px rgba(118,141,113,.25); }
+        .sp-btn-danger { background:rgba(180,74,57,.10); color:var(--sp-danger); border-color:rgba(180,74,57,.35); }
         .sp-actions { display:flex; flex-wrap:wrap; gap:6px; }
-        .sp-chips { display:flex; flex-wrap:wrap; gap:6px; }
-        .sp-chip { border:1px solid var(--sp-border); background:var(--sp-soft); color:var(--sp-text); border-radius:999px; padding:4px 10px; font-size:12px; cursor:pointer; }
-        .sp-chip.is-active { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); }
-        .sp-switch { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; }
-        .sp-switch input { width:16px; height:16px; accent-color:var(--sp-accent); }
+        .sp-actions-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
         .sp-block { border-top:1px dashed var(--sp-border); padding-top:6px; display:flex; flex-direction:column; gap:5px; }
-        .sp-block-title { font-weight:600; font-size:12px; }
+        .sp-block-title { font-weight:700; font-size:12px; color:var(--sp-strong); }
         .sp-muted { color:var(--sp-muted); font-size:11.5px; word-break:break-word; }
         .sp-empty { text-align:center; padding:24px 12px; }
         .sp-gallery { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-        .sp-g-item { border:1px solid var(--sp-border); border-radius:10px; overflow:hidden; background:var(--sp-bg); }
-        .sp-g-thumb { width:100%; aspect-ratio:4/3; object-fit:cover; background:var(--sp-soft); }
+        .sp-g-item { border:1px solid var(--sp-border-strong); border-radius:10px; overflow:hidden; background:var(--sp-soft); }
+        .sp-g-thumb { width:100%; aspect-ratio:4/3; object-fit:cover; background:var(--sp-oat); }
         .sp-g-meta { padding:6px; display:flex; flex-direction:column; gap:4px; }
-        .sp-g-title { font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .sp-g-title { font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
         .sp-toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:#232623; color:#fff; padding:7px 14px; border-radius:999px; font-size:12px; z-index:2147483200; }
       </style>
       <button id="spFab" class="sp-fab" hidden type="button">月台</button>
       <div id="spBackdrop" class="sp-backdrop" hidden>
         <div class="sp-sheet">
           <div class="sp-head">
-            <span class="sp-title">故事月台</span>
+            <div class="sp-brand">
+              <span class="sp-brand-mark">月</span>
+              <span class="sp-title">故事月台</span>
+            </div>
             <div style="display:flex;gap:6px;align-items:center;">
-              <select id="spSaveSel" class="sp-select" style="max-width:150px;padding:4px 6px;"></select>
-              <button id="spClose" class="sp-btn" type="button">收起</button>
+              <select id="spSaveSel" class="sp-select" style="max-width:146px;padding:4px 7px;font-size:12px;background:var(--sp-soft);"></select>
+              <button id="spClose" class="sp-btn sp-btn-sm" type="button">收起</button>
             </div>
           </div>
           <div class="sp-p-nav">
-            <button class="sp-p-tab is-active" data-mod="cg" type="button">剧情 CG</button>
-            <button class="sp-p-tab" data-mod="tts" type="button">语音（TTS · 待开发）</button>
+            <button class="sp-p-tab is-active" data-mod="cg" type="button"><span class="sp-p-dot"></span><span>剧情 CG</span></button>
+            <button class="sp-p-tab" data-mod="tts" type="button"><span class="sp-p-dot"></span><span>语音（TTS）</span><span class="sp-tag-soon">待开发</span></button>
           </div>
-          <div id="spSubNav" class="sp-s-nav">
-            <button class="sp-s-tab is-active" data-tab="control" type="button">开关与分区</button>
-            <button class="sp-s-tab" data-tab="dna" type="button">角色 DNA</button>
-            <button class="sp-s-tab" data-tab="wardrobe" type="button">固定衣柜</button>
-            <button class="sp-s-tab" data-tab="gallery" type="button">CG 库</button>
-            <button class="sp-s-tab" data-tab="presets" type="button">预设与日志</button>
+          <div id="spSubNav" class="sp-s-wrap">
+            <div class="sp-s-nav">
+              <button class="sp-s-tab is-active" data-tab="control" type="button">总控</button>
+              <button class="sp-s-tab" data-tab="dna" type="button">角色DNA</button>
+              <button class="sp-s-tab" data-tab="wardrobe" type="button">衣柜</button>
+              <button class="sp-s-tab" data-tab="gallery" type="button">CG库</button>
+              <button class="sp-s-tab" data-tab="presets" type="button">预设</button>
+            </div>
           </div>
           <div id="spBody" class="sp-body"></div>
         </div>
