@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.3
+// @version      0.2.4
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -424,7 +424,7 @@
     postToChildFrames(msg);
   }
 
-  function sendBridgeAction(action, payload = {}) {
+  function sendBridgeAction(action, payload = {}, timeoutMs = ACTION_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       if (!state.bridgeWin) {
         pingBridge();
@@ -434,7 +434,7 @@
       const timer = setTimeout(() => {
         pendingActions.delete(requestId);
         reject(new Error('操作超时，请重试'));
-      }, ACTION_TIMEOUT_MS);
+      }, timeoutMs);
       pendingActions.set(requestId, { resolve, reject, timer });
       try {
         state.bridgeWin.postMessage({ type: 'story-platform-action', requestId, action, payload }, '*');
@@ -1857,8 +1857,22 @@
         }
         if (t.dataset.gReroll) {
           const g = (state.data?.gallery || []).find((x) => x.id === t.dataset.gReroll);
-          if (g?.imageBlock) {
-            await dispatchChatAction(`请使用 nai_generate 按原提示词换随机种子重画这张剧情 CG，出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）：\n${g.imageBlock}`, '重画');
+          if (!g?.imageBlock) return;
+          const oldText = t.textContent;
+          t.disabled = true;
+          t.textContent = '重画中…';
+          try {
+            const res = await sendBridgeAction('rerollCg', { saveName, cgId: g.id }, 240000);
+            if (res?.ok) {
+              if (res.state) state.data = res.state;
+              renderDrawer();
+              showToast('已原地重画并加入 CG 库（旧图已保留）');
+            } else {
+              showToast(res?.error || '重画失败');
+            }
+          } finally {
+            t.disabled = false;
+            t.textContent = oldText;
           }
           return;
         }
