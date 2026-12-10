@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.1
+// @version      0.2.2
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -189,6 +189,7 @@
   };
 
   const SKIN_STORAGE_KEY = 'story_platform_skin_pref_v1';
+  const FAB_POS_KEY = 'story_platform_fab_pos_v1';
   const SKIN_ITEMS = [
     { id: 'auto', name: '跟随皮肤台', short: '自动' },
     { id: 'sage', name: '燕麦鼠尾草', short: '鼠尾草' },
@@ -1073,7 +1074,7 @@
         :host { --igs-settings-shell-bg:#FAF6EE; --igs-settings-panel:#F3EFE4; --igs-settings-surface:#F1ECE0; --igs-settings-field:#E9E3D3; --igs-settings-highlight:#E1DAC7; --igs-settings-raised:#FDFBF6; --igs-settings-paper:#EAE4D4; --igs-settings-line:rgba(118,141,113,.14); --igs-settings-line-strong:rgba(118,141,113,.28); --igs-settings-ink:#232623; --igs-settings-ink-2:#353835; --igs-settings-ink-3:#788078; --igs-settings-ink-4:#969E95; --igs-settings-accent:#768D71; --igs-settings-on-accent:#fff; --igs-settings-knob:#FDFBF6; --igs-settings-danger:#A64632; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI","Microsoft YaHei",sans-serif; }
         * { box-sizing:border-box; box-shadow:none !important; }
         [hidden] { display:none !important; }
-        .sp-fab { position:fixed; right:14px; bottom:calc(136px + env(safe-area-inset-bottom, 0px)); z-index:2; pointer-events:auto; display:inline-flex; align-items:center; gap:6px; border:0; background:var(--igs-settings-raised); color:var(--igs-settings-ink); border-radius:999px; padding:6px 12px; font:inherit; font-size:12px; font-weight:500; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+        .sp-fab { position:fixed; right:14px; bottom:calc(56px + env(safe-area-inset-bottom, 0px)); z-index:2; pointer-events:auto; display:inline-flex; align-items:center; gap:5px; border:0; background:var(--igs-settings-raised); color:var(--igs-settings-ink); border-radius:999px; padding:5px 11px; font:inherit; font-size:11.5px; font-weight:500; line-height:1.35; cursor:pointer; touch-action:none; -webkit-tap-highlight-color:transparent; }
         .sp-fab-dot { width:6px; height:6px; border-radius:50%; background:var(--igs-settings-ink-4); flex-shrink:0; }
         .sp-fab-dot.is-online { background:var(--igs-settings-accent); }
         .sp-backdrop { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,.36); display:none; pointer-events:none; align-items:flex-end; justify-content:center; }
@@ -1178,11 +1179,73 @@
         .sp-toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--igs-settings-ink); color:var(--igs-settings-shell-bg); padding:7px 14px; border-radius:6px; font-size:12px; z-index:2147483200; }
   `;
 
+  function readFabPos() {
+    let raw = null;
+    try { if (typeof GM_getValue === 'function') raw = GM_getValue(FAB_POS_KEY, null); } catch { /* ignore */ }
+    if (!raw) {
+      try { raw = localStorage.getItem(FAB_POS_KEY); } catch { /* ignore */ }
+    }
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      try { return JSON.parse(raw); } catch { return null; }
+    }
+    return typeof raw === 'object' ? raw : null;
+  }
+
+  function writeFabPos(pos) {
+    const str = JSON.stringify(pos);
+    try { if (typeof GM_setValue === 'function') GM_setValue(FAB_POS_KEY, str); } catch { /* ignore */ }
+    try { localStorage.setItem(FAB_POS_KEY, str); } catch { /* ignore */ }
+  }
+
+  function makeFabDraggable(el) {
+    if (!el) return;
+    const saved = readFabPos();
+    if (saved && typeof saved.right === 'number' && typeof saved.bottom === 'number') {
+      el.style.right = `${Math.max(8, Math.min(window.innerWidth - 72, saved.right))}px`;
+      el.style.bottom = `${Math.max(12, Math.min(window.innerHeight - 44, saved.bottom))}px`;
+    }
+    let startX = 0; let startY = 0; let origRight = 0; let origBottom = 0; let moved = false;
+    el.addEventListener('pointerdown', (e) => {
+      startX = e.clientX;
+      startY = e.clientY;
+      const rect = el.getBoundingClientRect();
+      origRight = window.innerWidth - rect.right;
+      origBottom = window.innerHeight - rect.bottom;
+      moved = false;
+      try { el.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    });
+    el.addEventListener('pointermove', (e) => {
+      if (e.buttons === 0 && e.pointerType === 'mouse') return;
+      if (!startX && !startY) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+      if (!moved) return;
+      el.style.right = `${Math.max(8, Math.min(window.innerWidth - 72, origRight - dx))}px`;
+      el.style.bottom = `${Math.max(12, Math.min(window.innerHeight - 44, origBottom - dy))}px`;
+    });
+    el.addEventListener('pointerup', () => {
+      if (moved) {
+        const rect = el.getBoundingClientRect();
+        writeFabPos({
+          right: Math.round(window.innerWidth - rect.right),
+          bottom: Math.round(window.innerHeight - rect.bottom),
+        });
+        el._justDragged = true;
+        setTimeout(() => { el._justDragged = false; }, 120);
+      }
+      startX = 0;
+      startY = 0;
+    });
+  }
+
   function mountUi() {
     const existing = document.getElementById(HOST_ID);
     if (existing) existing.remove();
     hostEl = document.createElement('div');
     hostEl.id = HOST_ID;
+    hostEl.setAttribute('data-ag-rewrite-ignore', '1');
     applyHostStyles();
     shadowRoot = hostEl.attachShadow({ mode: 'open' });
 
@@ -1247,9 +1310,13 @@
 
     fabBtn = fabNode;
     drawerBackdrop = backdropNode;
+    makeFabDraggable(fabBtn);
     syncFabVisibility();
 
-    fabBtn.addEventListener('click', () => toggleOpen());
+    fabBtn.addEventListener('click', () => {
+      if (fabBtn._justDragged) return;
+      toggleOpen();
+    });
     shadowRoot.getElementById('spClose').addEventListener('click', () => toggleOpen(false));
     drawerBackdrop.addEventListener('click', (e) => { if (e.target === drawerBackdrop) toggleOpen(false); });
     shadowRoot.getElementById('spNavBtn').addEventListener('click', () => setNavOpen(!state.navOpen));
