@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         故事月台胶囊（月台）
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.0
-// @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：平行控制剧情 CG（开关、概率张数、分区画师模型、角色 DNA、固定衣柜、CG 库与防裂图看图）与预留语音（TTS）待开发页。
+// @version      0.1.1
+// @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：平行控制剧情 CG（开关、概率张数、画师串下拉与模型、角色 DNA、固定衣柜、CG 库与防裂图看图）与预留语音（TTS）待开发页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -89,7 +89,9 @@
   }
 
   function registerWithQrDock() {
-    const badge = state.data?.config?.enabled ? 'CG' : '';
+    const pendingOutfits = Array.isArray(state.data?.candidates)
+      ? state.data.candidates.filter((c) => c.status === 'pending').length
+      : 0;
     const payload = {
       type: 'agy-qr-dock-register',
       id: 'story-platform',
@@ -97,11 +99,16 @@
       title: '故事月台',
       order: 35,
       online: Boolean(state.bridgeWin),
-      badge,
+      badge: pendingOutfits,
       icon: '',
     };
     try { if (state.qrDockWin && state.qrDockWin !== window) state.qrDockWin.postMessage(payload, '*'); } catch { /* ignore */ }
     try { window.postMessage(payload, '*'); } catch { /* ignore */ }
+    postToChildFrames(payload);
+  }
+
+  function queryQrDockStatus() {
+    postToChildFrames({ type: 'agy-qr-dock-query' });
   }
 
   function pingBridge() {
@@ -206,8 +213,8 @@
   // 移动端「月台」抽屉 UI（与桌面「故事月台」完全同构，零手改文件）
   // =========================================================================
 
-  function artistOptionsHtml(artists, selectedName, selectedId) {
-    let html = `<option value="">跟随出图面板当前选择</option>`;
+  function artistOptionsHtml(artists, selectedName, selectedId, emptyLabel = '使用全局画师') {
+    let html = `<option value="">${esc(emptyLabel)}</option>`;
     for (const a of artists || []) {
       const sel = (selectedId !== null && selectedId !== undefined && Number(selectedId) === Number(a.id))
         || (selectedName && selectedName === a.name) ? ' selected' : '';
@@ -286,18 +293,18 @@
 
         <div class="sp-card">
           <div class="sp-row">
-            <span class="sp-card-title">分区画师与模型</span>
-            <label class="sp-switch"><input id="mPart" type="checkbox" ${cfg.partitionEnabled ? 'checked' : ''}/><span>分开配置</span></label>
+            <span class="sp-card-title">画师串与模型</span>
+            <label class="sp-switch"><input id="mPart" type="checkbox" ${cfg.partitionEnabled ? 'checked' : ''}/><span>分区画师串</span></label>
           </div>
+          <label class="sp-field"><span>全局画师串</span><select id="mGlobalArtist" class="sp-select">${artistOptionsHtml(d.nai?.artists, '', d.nai?.defaultArtistId, '不使用画师串')}</select></label>
           ${kinds.map(([k, title]) => {
             const row = ov[k] || {};
             return `
               <div class="sp-block">
                 <div class="sp-block-title">${title}</div>
+                <label class="sp-field"><span>画师串</span><select class="sp-select" data-ov-artist="${k}">${artistOptionsHtml(d.nai?.artists, row.artistName, row.artistId, '使用全局画师')}</select></label>
                 <div class="sp-grid-2">
-                  <label class="sp-field"><span>画师串</span><select class="sp-select" data-ov-artist="${k}">${artistOptionsHtml(d.nai?.artists, row.artistName, row.artistId)}</select></label>
                   <label class="sp-field"><span>模型</span><select class="sp-select" data-ov-model="${k}">${modelOptionsHtml(d.models, row.model)}</select></label>
-                  <label class="sp-field"><span>手填画师名</span><input class="sp-input" data-ov-artist-name="${k}" value="${esc(row.artistName || '')}" placeholder="自动匹配"/></label>
                   <label class="sp-field"><span>尺寸</span><select class="sp-select" data-ov-size="${k}">${sizeOptionsHtml(d.sizes, row.size || '1216x832')}</select></label>
                 </div>
               </div>`;
@@ -629,16 +636,17 @@
           return;
         }
         if (t.id === 'mSaveControl') {
+          const gSel = q('mGlobalArtist')?.value || '';
+          const globalArtistId = gSel ? Number(gSel.split('::')[0]) : -1;
           const overrides = {};
           for (const k of ['cg', 'nsfwCg', 'waitCg']) {
             const selVal = shadowRoot.querySelector(`[data-ov-artist="${k}"]`)?.value || '';
-            const manual = shadowRoot.querySelector(`[data-ov-artist-name="${k}"]`)?.value?.trim() || '';
             let artistId = null;
-            let artistName = manual;
+            let artistName = '';
             if (selVal) {
               const [idPart, ...rest] = selVal.split('::');
               artistId = Number(idPart);
-              if (!artistName) artistName = rest.join('::');
+              artistName = rest.join('::');
             }
             overrides[k] = {
               artistId: Number.isFinite(artistId) ? artistId : null,
@@ -651,6 +659,7 @@
             saveName,
             scope: state.scope,
             patch: {
+              globalArtistId: Number.isFinite(globalArtistId) ? globalArtistId : -1,
               enabled: Boolean(q('mEnabled')?.checked),
               interludeEnabled: Boolean(q('mInterlude')?.checked),
               nsfwEnabled: Boolean(q('mNsfw')?.checked),
@@ -773,15 +782,17 @@
   window.addEventListener('message', (event) => {
     const d = event?.data;
     if (!d || typeof d !== 'object') return;
-    if (d.type === 'agy-qr-dock-ready' || d.type === 'agy-qr-dock-ack') {
-      state.qrDockActive = true;
-      state.qrDockWin = event.source || window;
-      if (fabBtn) fabBtn.hidden = true;
-      registerWithQrDock();
+    if (d.type === 'agy-qr-dock-status') {
+      state.qrDockActive = Boolean(d.active);
+      if (event.source && event.source !== window) state.qrDockWin = event.source;
+      if (fabBtn) fabBtn.hidden = state.qrDockActive;
+      if (state.qrDockActive) registerWithQrDock();
       return;
     }
-    if (d.type === 'agy-qr-dock-click' && d.id === 'story-platform') {
-      toggleOpen();
+    if (d.type === 'agy-qr-dock-action' && d.id === 'story-platform') {
+      if (d.action === 'open') toggleOpen(true);
+      else if (d.action === 'close') toggleOpen(false);
+      else toggleOpen();
       return;
     }
     if (d.type === 'agy-cream-theme-sync' && d.palette) {
@@ -790,13 +801,18 @@
       return;
     }
     if (d.type === 'story-platform-bridge-hello') {
-      state.bridgeWin = event.source;
+      if (event.source && event.source !== window) state.bridgeWin = event.source;
+      try {
+        if (state.bridgeWin) {
+          state.bridgeWin.postMessage({ type: 'story-platform-host-ready', version: '1.0.0' }, '*');
+        }
+      } catch { /* ignore */ }
       registerWithQrDock();
       hydrateChatLocalImages();
       return;
     }
     if (d.type === 'story-platform-sync') {
-      state.bridgeWin = event.source;
+      if (event.source && event.source !== window) state.bridgeWin = event.source;
       state.data = d.state;
       registerWithQrDock();
       if (state.open) renderDrawer();
@@ -815,7 +831,17 @@
 
   mountUi();
   registerWithQrDock();
+  queryQrDockStatus();
   pingBridge();
+  setTimeout(() => {
+    registerWithQrDock();
+    queryQrDockStatus();
+    if (!state.bridgeWin) pingBridge();
+  }, 500);
+  setTimeout(() => {
+    registerWithQrDock();
+    if (!state.bridgeWin) pingBridge();
+  }, 1500);
   setInterval(() => {
     registerWithQrDock();
     if (!state.bridgeWin) pingBridge();
