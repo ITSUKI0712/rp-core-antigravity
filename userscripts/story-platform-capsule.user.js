@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台胶囊（月台）
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.3
+// @version      0.1.4
 // @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：平行控制剧情 CG（开关、概率张数、画师串下拉与模型、角色 DNA、固定衣柜、CG 库与防裂图看图）与预留语音（TTS）待开发页。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -677,12 +677,12 @@
         }
         if (t.dataset.scope) { state.scope = t.dataset.scope; renderDrawer(); return; }
         if (t.dataset.quick === 'drawFloor') {
-          await sendBridgeAction('sendChat', { text: `请使用 cg-director 为当前周目「${saveName}」的上一楼完整正文手动补画剧情 CG（加 --manual），并在回复末尾直接贴图。` });
+          await sendBridgeAction('sendChat', { text: `请使用 cg-director 为当前周目「${saveName}」的上一楼完整正文手动补画剧情 CG（加 --manual），收到 cgIds 后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。` });
           toggleOpen(false);
           return;
         }
         if (t.dataset.quick === 'drawWait') {
-          await sendBridgeAction('sendChat', { text: `请为周目「${saveName}」生成一张过场等待 CG 并展示。` });
+          await sendBridgeAction('sendChat', { text: `请为周目「${saveName}」生成一张过场等待 CG（先运行 cg-bridge.mjs wait-cg ${saveName} 再调 nai_generate），出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。` });
           toggleOpen(false);
           return;
         }
@@ -811,7 +811,7 @@
         if (t.dataset.gReroll) {
           const g = (state.data?.gallery || []).find((x) => x.id === t.dataset.gReroll);
           if (g?.imageBlock) {
-            await sendBridgeAction('sendChat', { text: `请使用 nai_generate 按原提示词换随机种子重画这张剧情 CG 并贴图：\n${g.imageBlock}` });
+            await sendBridgeAction('sendChat', { text: `请使用 nai_generate 按原提示词换随机种子重画这张剧情 CG，出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）：\n${g.imageBlock}` });
             toggleOpen(false);
           }
           return;
