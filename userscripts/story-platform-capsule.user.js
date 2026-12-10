@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         故事月台胶囊（月台）
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.4
-// @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：平行控制剧情 CG（开关、概率张数、画师串下拉与模型、角色 DNA、固定衣柜、CG 库与防裂图看图）与预留语音（TTS）待开发页。
+// @version      0.1.5
+// @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：复刻原版 IGS 无描边平面 UI 并与鼠尾草皮肤台实时联动，平行控制剧情 CG 与预留语音（TTS）模块。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -25,37 +25,73 @@
   const ACTION_TIMEOUT_MS = 18000;
   const DOCK_FALLBACK_DELAY_MS = 3000;
 
+  const CREAM_THEMES = {
+    sage: {
+      mode: 'light',
+      shellBg: '#FAF6EE', panel: '#F3EFE4', surface: '#F1ECE0', field: '#E9E3D3',
+      highlight: '#E1DAC7', raised: '#FDFBF6', paper: '#EAE4D4',
+      line: 'rgba(118, 141, 113, 0.14)', lineStrong: 'rgba(118, 141, 113, 0.28)',
+      ink: '#232623', ink2: '#353835', ink3: '#788078', ink4: '#969E95',
+      accent: '#768D71', onAccent: '#FFFFFF', knob: '#FDFBF6', danger: '#A64632',
+    },
+    night: {
+      mode: 'dark',
+      shellBg: '#16181C', panel: '#121418', surface: '#1B1E23', field: '#21252B',
+      highlight: '#2A2F37', raised: '#323842', paper: '#1E2126',
+      line: 'rgba(216, 224, 236, 0.08)', lineStrong: 'rgba(216, 224, 236, 0.22)',
+      ink: '#ECF0F6', ink2: '#D8DEE8', ink3: '#8E97A6', ink4: '#667080',
+      accent: '#88A3B0', onAccent: '#121519', knob: '#ECF0F6', danger: '#D97365',
+    },
+    utopia: {
+      mode: 'light',
+      shellBg: '#FAF9F6', panel: '#F3F5FB', surface: '#F1F4FA', field: '#E7EEF9',
+      highlight: '#DCE6F6', raised: '#FFFFFF', paper: '#EBF1FA',
+      line: 'rgba(127, 165, 219, 0.16)', lineStrong: 'rgba(127, 165, 219, 0.30)',
+      ink: '#2A3142', ink2: '#3C4354', ink3: '#7F8AA1', ink4: '#9FA9BD',
+      accent: '#7FA5DB', onAccent: '#FFFFFF', knob: '#FFFFFF', danger: '#B25B78',
+    },
+    paperbook: {
+      mode: 'light',
+      shellBg: '#EFE6D5', panel: '#E8DEC8', surface: '#E7DEC9', field: '#DFD4BC',
+      highlight: '#D6C9AE', raised: '#F6EFE0', paper: '#E2D7C0',
+      line: 'rgba(44, 48, 56, 0.12)', lineStrong: 'rgba(39, 82, 146, 0.26)',
+      ink: '#16181A', ink2: '#26282B', ink3: '#686D75', ink4: '#8D929A',
+      accent: '#275292', onAccent: '#FAF5EB', knob: '#FAF5EB', danger: '#9E4234',
+    },
+    parchment: {
+      mode: 'light',
+      shellBg: '#F5ECD7', panel: '#ECE2CA', surface: '#EDE4CE', field: '#E4D9BE',
+      highlight: '#DBCEAF', raised: '#FAF5E8', paper: '#E6DBC2',
+      line: 'rgba(168, 66, 50, 0.13)', lineStrong: 'rgba(168, 66, 50, 0.26)',
+      ink: '#1D1F24', ink2: '#2E3035', ink3: '#70747D', ink4: '#969AA3',
+      accent: '#A84232', onAccent: '#FDF9F2', knob: '#FDF9F2', danger: '#A84232',
+    },
+    tavern: {
+      mode: 'dark',
+      shellBg: '#17181C', panel: '#121317', surface: '#1D1E24', field: '#23252C',
+      highlight: '#2C2F38', raised: '#353944', paper: '#212228',
+      line: 'rgba(212, 168, 83, 0.10)', lineStrong: 'rgba(212, 168, 83, 0.24)',
+      ink: '#F6F2E8', ink2: '#E6E2D8', ink3: '#9599A3', ink4: '#6C707A',
+      accent: '#D4A853', onAccent: '#16171B', knob: '#F6F2E8', danger: '#D97365',
+    },
+  };
+
   const state = {
     bridgeWin: null,
     qrDockActive: false,
     qrDockWin: null,
     open: false,
-    module: 'cg', // cg | tts
-    cgTab: 'control', // control | dna | wardrobe | gallery | presets
+    navOpen: false,
+    module: 'cg',
+    cgTab: 'control',
     scope: 'save',
     data: null,
     selectedChar: '',
     selectedWardrobeChar: '',
+    openFolds: { cg: true, nsfwCg: false, waitCg: false },
     imgCache: new Map(),
-    theme: {
-      mode: 'light',
-      bgPage: '#F6F1E5',
-      bgCard: '#FDFBF7',
-      bgSoft: '#F1ECE0',
-      bgOat: '#E6DFCE',
-      inputBg: 'rgba(235, 229, 213, 0.58)',
-      fgPrimary: '#2F342F',
-      fgStrong: '#1F241F',
-      fgSecondary: '#727A72',
-      border: 'rgba(118, 141, 113, 0.22)',
-      borderStrong: 'rgba(118, 141, 113, 0.36)',
-      accent: '#768D71',
-      accentHover: '#63795E',
-      accentFg: '#FFFFFF',
-      accentSoft: 'rgba(118, 141, 113, 0.15)',
-      toggleOffBg: 'rgba(110, 120, 108, 0.28)',
-      danger: '#B44A39',
-    },
+    themeSynced: false,
+    tokens: { ...CREAM_THEMES.sage },
   };
 
   let reqSeq = 0;
@@ -150,67 +186,70 @@
     });
   }
 
-  // =========================================================================
-  // 手机网页端对话流防裂图：拦截本地路径 <img> 并经免端口桥接拉取压缩预览 JPG
-  // =========================================================================
-
-  function isLocalImageSrc(src) {
-    if (!src) return false;
-    return /^(?:file:\/\/\/|[A-Za-z]:[\\/])/i.test(src) || /%5C|\\.*?\.(?:jpg|jpeg|png|webp)$/i.test(src);
-  }
-
-  const hydratedLocalImgs = new WeakSet();
-
-  async function hydrateChatLocalImages() {
-    if (!state.bridgeWin) return;
-    const imgs = document.querySelectorAll('img');
-    for (const img of imgs) {
-      if (hydratedLocalImgs.has(img)) continue;
-      const rawSrc = img.getAttribute('src') || '';
-      if (!isLocalImageSrc(rawSrc)) continue;
-      hydratedLocalImgs.add(img);
-      const cached = state.imgCache.get(rawSrc);
-      if (cached) {
-        img.src = cached;
-        continue;
-      }
-      try {
-        const res = await sendBridgeAction('getImage', { filePath: rawSrc });
-        if (res?.ok && res.dataUrl) {
-          state.imgCache.set(rawSrc, res.dataUrl);
-          img.src = res.dataUrl;
-          img.style.maxWidth = '100%';
-          img.style.borderRadius = '10px';
-        }
-      } catch {
-        // 下次扫描再试
-        hydratedLocalImgs.delete(img);
-      }
-    }
-  }
-
   function applyThemeVars() {
     const host = shadowRoot?.host;
     if (!host) return;
-    const t = state.theme;
+    const tk = state.tokens;
+    const map = {
+      '--igs-settings-shell-bg': tk.shellBg,
+      '--igs-settings-panel': tk.panel,
+      '--igs-settings-surface': tk.surface,
+      '--igs-settings-field': tk.field,
+      '--igs-settings-highlight': tk.highlight,
+      '--igs-settings-raised': tk.raised,
+      '--igs-settings-paper': tk.paper,
+      '--igs-settings-line': tk.line,
+      '--igs-settings-line-strong': tk.lineStrong,
+      '--igs-settings-ink': tk.ink,
+      '--igs-settings-ink-2': tk.ink2,
+      '--igs-settings-ink-3': tk.ink3,
+      '--igs-settings-ink-4': tk.ink4,
+      '--igs-settings-accent': tk.accent,
+      '--igs-settings-on-accent': tk.onAccent,
+      '--igs-settings-knob': tk.knob,
+      '--igs-settings-danger': tk.danger,
+    };
+    for (const [k, v] of Object.entries(map)) if (v) host.style.setProperty(k, v);
+  }
+
+  function syncCreamMessage(msg) {
+    const id = msg.themeId || msg.theme?.id || msg.prefs?.theme || '';
+    if (id && CREAM_THEMES[id]) {
+      state.themeSynced = true;
+      state.tokens = { ...CREAM_THEMES[id] };
+      applyThemeVars();
+      return;
+    }
+    const t = msg.theme || msg.palette;
+    if (!t || typeof t !== 'object') return;
+    state.themeSynced = true;
     const isDark = t.mode === 'dark';
-    host.style.setProperty('--sp-bg', t.bgPage);
-    host.style.setProperty('--sp-card', t.bgCard);
-    host.style.setProperty('--sp-soft', t.bgSoft);
-    host.style.setProperty('--sp-oat', t.bgOat || t.bgHoverDeep || (isDark ? '#121417' : '#E6DFCE'));
-    host.style.setProperty('--sp-input-bg', t.inputBg || (isDark ? 'rgba(18,20,24,0.72)' : 'rgba(235,229,213,0.58)'));
-    host.style.setProperty('--sp-text', t.fgPrimary);
-    host.style.setProperty('--sp-strong', t.fgStrong || t.fgPrimary);
-    host.style.setProperty('--sp-muted', t.fgSecondary);
-    host.style.setProperty('--sp-border', t.border);
-    host.style.setProperty('--sp-border-strong', t.borderStrong || t.border);
-    host.style.setProperty('--sp-accent', t.accent);
-    host.style.setProperty('--sp-accent-hover', t.accentHover || t.accent);
-    host.style.setProperty('--sp-accent-strong', isDark ? (t.fgStrong || t.accent) : '#4A6046');
-    host.style.setProperty('--sp-accent-fg', t.accentFg || '#FFFFFF');
-    host.style.setProperty('--sp-accent-soft', t.accentSoft || 'rgba(118, 141, 113, 0.15)');
-    host.style.setProperty('--sp-toggle-off', t.toggleOffBg || 'rgba(110, 120, 108, 0.28)');
-    host.style.setProperty('--sp-danger', t.danger || '#B44A39');
+    state.tokens = {
+      ...state.tokens,
+      mode: t.mode || 'light',
+      shellBg: t.canvas || t.bgPage || state.tokens.shellBg,
+      panel: t.sidebar || t.bgSoft || state.tokens.panel,
+      surface: (typeof t.preBg === 'string' && !t.preBg.startsWith('rgba') ? t.preBg : null) || t.bgSoft || t.sidebar || state.tokens.surface,
+      field: t.oat || t.bgOat || state.tokens.field,
+      highlight: t.oatDeep || t.bgHoverDeep || state.tokens.highlight,
+      raised: isDark ? (t.oatDeep || t.popover) : (t.popover || t.bgCard || state.tokens.raised),
+      paper: t.oat || t.bgOat || state.tokens.paper,
+      line: t.hairline || t.border || state.tokens.line,
+      lineStrong: t.hairlineStrong || t.borderStrong || state.tokens.lineStrong,
+      ink: t.strong || t.fgStrong || t.text || state.tokens.ink,
+      ink2: t.text || t.fgPrimary || state.tokens.ink2,
+      ink3: t.textSub || t.fgSecondary || state.tokens.ink3,
+      ink4: t.textMuted || t.fgMuted || state.tokens.ink4,
+      accent: t.accent || state.tokens.accent,
+      onAccent: t.accentText || t.accentFg || state.tokens.onAccent,
+      knob: isDark ? '#ECF0F6' : '#FDFBF6',
+    };
+    applyThemeVars();
+  }
+
+  function setNavOpen(open) {
+    state.navOpen = Boolean(open);
+    shadowRoot?.getElementById('spSheet')?.setAttribute('data-igs-nav', state.navOpen ? 'open' : 'closed');
   }
 
   function toggleOpen(force) {
@@ -226,9 +265,9 @@
     }
   }
 
-  // =========================================================================
-  // 移动端「月台」抽屉 UI（与桌面「故事月台」完全同构，零手改文件）
-  // =========================================================================
+  function igsSwitchHtml(id, checked, label, note = '') {
+    return `<label class="igs-switch"><input id="${esc(id)}" type="checkbox" ${checked ? 'checked' : ''}/><i></i><span>${esc(label)}</span>${note ? `<span class="igs-switch-note">${esc(note)}</span>` : ''}</label>`;
+  }
 
   function artistOptionsHtml(artists, selectedName, selectedId, emptyLabel = '使用全局画师') {
     let html = `<option value="">${esc(emptyLabel)}</option>`;
@@ -241,7 +280,7 @@
   }
 
   function modelOptionsHtml(models, selected) {
-    let html = `<option value="">跟随出图面板默认</option>`;
+    let html = `<option value="">跟随默认模型</option>`;
     for (const m of models || []) {
       html += `<option value="${esc(m)}"${selected === m ? ' selected' : ''}>${esc(m)}</option>`;
     }
@@ -257,19 +296,18 @@
     const d = state.data;
     if (!d) {
       return `
-        <div class="sp-card sp-empty">
-          <div style="font-weight:600;margin-bottom:6px;">${state.bridgeWin ? '正在同步故事月台数据…' : '等待连接故事月台'}</div>
-          <div class="sp-muted">请确认桌面/侧栏已启用「故事月台」插件并保持对话窗口在线。</div>
-          <div style="margin-top:10px;"><button class="sp-btn sp-btn-primary" data-retry="1" type="button">重新连接</button></div>
+        <div class="igs-source-filter" style="text-align:center;padding:24px 16px;">
+          <div class="igs-source-filter-title">${state.bridgeWin ? '正在同步故事月台数据…' : '等待连接故事月台'}</div>
+          <div class="igs-source-filter-note">请确认已启用「故事月台」插件并在侧栏打开一次建立连接。</div>
+          <div><button class="igs-settings-action is-active" data-retry="1" type="button">重新连接</button></div>
         </div>
       `;
     }
     if (state.module === 'tts') {
       return `
-        <div class="sp-card sp-empty">
-          <div class="sp-chip" style="display:inline-block;margin-bottom:8px;">平行功能 · 预留模块</div>
-          <div style="font-weight:600;font-size:15px;">语音朗读（TTS）待开发</div>
-          <div class="sp-muted" style="margin-top:6px;">后续在此控制角色音色、对白自动朗读与内联播放。</div>
+        <div class="igs-source-filter">
+          <div class="igs-source-filter-title">语音朗读（TTS）· 待开发</div>
+          <div class="igs-source-filter-note">本模块与「剧情 CG」平行，后续在此支持角色音色绑定、对白自动朗读与对话内播放控制。</div>
         </div>
       `;
     }
@@ -279,77 +317,73 @@
       const ov = cfg.overrides || { cg: {}, nsfwCg: {}, waitCg: {} };
       const kinds = [['cg', '日常剧情 CG'], ['nsfwCg', '亲密剧情 CG'], ['waitCg', '过场等待 CG']];
       return `
-        <div class="sp-card">
-          <div class="sp-row">
-            <span class="sp-card-title">剧情 CG 总控</span>
-            <div class="sp-scope-seg">
-              <button class="sp-scope-btn ${state.scope === 'save' ? 'is-active' : ''}" data-scope="save" type="button">当前周目</button>
-              <button class="sp-scope-btn ${state.scope === 'global' ? 'is-active' : ''}" data-scope="global" type="button">全局默认</button>
+        <div class="igs-settings-grid">
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">剧情 CG</div>
+              <div class="igs-segmented">
+                <button class="igs-segmented-btn ${state.scope === 'save' ? 'is-active' : ''}" data-scope="save" type="button">当前周目</button>
+                <button class="igs-segmented-btn ${state.scope === 'global' ? 'is-active' : ''}" data-scope="global" type="button">全局默认</button>
+              </div>
+            </div>
+            ${igsSwitchHtml('mEnabled', cfg.enabled, '开启自动剧情 CG', d.nai?.installed ? '引擎已就绪' : '')}
+            <div class="igs-stats-hero-actions">
+              <button class="igs-settings-action is-active" data-quick="drawFloor" type="button">为本楼补画 CG</button>
+              <button class="igs-settings-action" data-quick="drawWait" type="button">画一张过场图</button>
             </div>
           </div>
-          <div class="sp-status-bar">
-            <label class="sp-switch"><input id="mEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''}/><span>开启自动剧情 CG</span></label>
-            <span class="sp-status-pill ${d.nai?.installed ? 'is-ok' : ''}">${d.nai?.installed ? '出图已就绪' : '未检出引擎'}</span>
-          </div>
-          <div class="sp-actions-grid">
-            <button class="sp-btn sp-btn-primary" data-quick="drawFloor" type="button">为本楼补画 CG</button>
-            <button class="sp-btn" data-quick="drawWait" type="button">画一张过场图</button>
-          </div>
-        </div>
 
-        <div class="sp-card">
-          <div class="sp-card-title">触发频率与张数</div>
-          <div class="sp-grid-2">
-            <label class="sp-switch"><input id="mInterlude" type="checkbox" ${cfg.interludeEnabled ? 'checked' : ''}/><span>日常过场</span></label>
-            <label class="sp-switch"><input id="mNsfw" type="checkbox" ${cfg.nsfwEnabled ? 'checked' : ''}/><span>亲密剧情</span></label>
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-title">触发频率与张数</div>
+            <div class="igs-source-filter-grid is-wide">
+              ${igsSwitchHtml('mInterlude', cfg.interludeEnabled, '日常过场出图')}
+              ${igsSwitchHtml('mNsfw', cfg.nsfwEnabled, '亲密剧情出图')}
+            </div>
+            <div class="igs-source-filter-grid">
+              <label class="igs-settings-field"><span>日常概率（%）</span><input id="mProb" type="number" min="0" max="100" value="${Number(cfg.interludeProbability ?? 100)}"/></label>
+              <label class="igs-settings-field"><span>日常每楼张数</span><input id="mMax" type="number" min="1" max="16" value="${Number(cfg.interludeMaxCount ?? 1)}"/></label>
+              <label class="igs-settings-field"><span>亲密每楼张数</span><input id="mNsfwCount" type="number" min="1" max="16" value="${Number(cfg.nsfwCount ?? 1)}"/></label>
+              <label class="igs-settings-field"><span>最少字数门槛</span><input id="mMinChars" type="number" min="0" max="2000" value="${Number(cfg.minBodyChars ?? 50)}"/></label>
+            </div>
           </div>
-          <div class="sp-grid-2">
-            <label class="sp-field"><span>日常概率（%）</span><input id="mProb" class="sp-input" type="number" min="0" max="100" value="${Number(cfg.interludeProbability ?? 100)}"/></label>
-            <label class="sp-field"><span>日常每楼张数</span><input id="mMax" class="sp-input" type="number" min="1" max="16" value="${Number(cfg.interludeMaxCount ?? 1)}"/></label>
-            <label class="sp-field"><span>亲密每楼张数</span><input id="mNsfwCount" class="sp-input" type="number" min="1" max="16" value="${Number(cfg.nsfwCount ?? 1)}"/></label>
-            <label class="sp-field"><span>最少字数门槛</span><input id="mMinChars" class="sp-input" type="number" min="0" max="2000" value="${Number(cfg.minBodyChars ?? 50)}"/></label>
-          </div>
-        </div>
 
-        <div class="sp-card">
-          <div class="sp-row">
-            <span class="sp-card-title">画师串与模型</span>
-            <label class="sp-switch"><input id="mPart" type="checkbox" ${cfg.partitionEnabled ? 'checked' : ''}/><span>分区画师串</span></label>
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-title">画师与模型</div>
+            <label class="igs-settings-field"><span>全局画师串</span><select id="mGlobalArtist">${artistOptionsHtml(d.nai?.artists, '', d.nai?.defaultArtistId, '不使用画师串')}</select></label>
+            ${igsSwitchHtml('mPart', cfg.partitionEnabled, '分区画师串与模型')}
+            ${kinds.map(([k, title]) => {
+              const row = ov[k] || {};
+              return `
+                <details class="igs-settings-advanced" data-fold="${k}" ${state.openFolds[k] ? 'open' : ''}>
+                  <summary>${esc(title)}<span class="igs-switch-note">${esc(row.artistName || '跟随全局')}</span></summary>
+                  <div class="igs-adv-body">
+                    <label class="igs-settings-field"><span>画师串</span><select data-ov-artist="${k}">${artistOptionsHtml(d.nai?.artists, row.artistName, row.artistId, '使用全局画师')}</select></label>
+                    <div class="igs-source-filter-grid is-wide">
+                      <label class="igs-settings-field"><span>模型</span><select data-ov-model="${k}">${modelOptionsHtml(d.models, row.model)}</select></label>
+                      <label class="igs-settings-field"><span>尺寸</span><select data-ov-size="${k}">${sizeOptionsHtml(d.sizes, row.size || '1216x832')}</select></label>
+                    </div>
+                  </div>
+                </details>`;
+            }).join('')}
           </div>
-          <label class="sp-field"><span>全局画师串</span><select id="mGlobalArtist" class="sp-select">${artistOptionsHtml(d.nai?.artists, '', d.nai?.defaultArtistId, '不使用画师串')}</select></label>
-          ${kinds.map(([k, title]) => {
-            const row = ov[k] || {};
-            return `
-              <div class="sp-sub-group">
-                <div class="sp-block-title">${title}</div>
-                <label class="sp-field"><span>画师串</span><select class="sp-select" data-ov-artist="${k}">${artistOptionsHtml(d.nai?.artists, row.artistName, row.artistId, '使用全局画师')}</select></label>
-                <div class="sp-grid-2">
-                  <label class="sp-field"><span>模型</span><select class="sp-select" data-ov-model="${k}">${modelOptionsHtml(d.models, row.model)}</select></label>
-                  <label class="sp-field"><span>尺寸</span><select class="sp-select" data-ov-size="${k}">${sizeOptionsHtml(d.sizes, row.size || '1216x832')}</select></label>
-                </div>
-              </div>`;
-          }).join('')}
-          <div class="sp-row">
-            <span class="sp-muted">桌面端可打开完整画师库与接口台</span>
-            <button class="sp-btn sp-btn-sm" data-quick="openStudio" type="button">桌面画师与接口台</button>
-          </div>
-        </div>
 
-        <div class="sp-card">
-          <div class="sp-card-title">构图方案、等待图与重绘</div>
-          <div class="sp-grid-2">
-            <label class="sp-field"><span>构图方案</span><select id="mScheme" class="sp-select"><option value="standard" ${cfg.scheme === 'standard' ? 'selected' : ''}>标准</option><option value="lively" ${cfg.scheme === 'lively' ? 'selected' : ''}>灵动</option></select></label>
-            <label class="sp-field"><span>灵动偏向</span><select id="mSubj" class="sp-select"><option value="character" ${cfg.cgSubject === 'character' ? 'selected' : ''}>角色</option><option value="user" ${cfg.cgSubject === 'user' ? 'selected' : ''}>主角</option></select></label>
-            <label class="sp-field"><span>重绘模型</span><select id="mConsModel" class="sp-select">${(d.consistencyModels || []).map((m) => `<option value="${esc(m.id)}" ${cfg.consistencyModel === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
-            <label class="sp-field"><span>重绘强度</span><input id="mConsStr" class="sp-input" type="number" step="0.05" min="0.1" max="1" value="${Number(cfg.consistencyStrength ?? 0.6)}"/></label>
-          </div>
-          <div class="sp-grid-2">
-            <label class="sp-switch"><input id="mWaitOn" type="checkbox" ${cfg.waitCg?.enabled ? 'checked' : ''}/><span>过场等待图</span></label>
-            <select id="mWaitWv" class="sp-select">${(d.worldviews || []).map((w) => `<option value="${esc(w.id)}" ${cfg.waitCg?.worldview === w.id ? 'selected' : ''}>${esc(w.label)}</option>`).join('')}</select>
-          </div>
-          <div class="sp-row">
-            <label class="sp-switch"><input id="mAutoAdopt" type="checkbox" ${cfg.autoAdoptNewOutfits ? 'checked' : ''}/><span>新衣自动入柜</span></label>
-            <button id="mSaveControl" class="sp-btn sp-btn-primary" type="button">保存设置</button>
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-title">构图方案、等待图与重绘</div>
+            <div class="igs-source-filter-grid">
+              <label class="igs-settings-field"><span>构图方案</span><select id="mScheme"><option value="standard" ${cfg.scheme === 'standard' ? 'selected' : ''}>标准方案</option><option value="lively" ${cfg.scheme === 'lively' ? 'selected' : ''}>灵动方案</option></select></label>
+              <label class="igs-settings-field"><span>灵动偏向</span><select id="mSubj"><option value="character" ${cfg.cgSubject === 'character' ? 'selected' : ''}>偏向角色</option><option value="user" ${cfg.cgSubject === 'user' ? 'selected' : ''}>偏向主角</option></select></label>
+              <label class="igs-settings-field"><span>重绘模型</span><select id="mConsModel">${(d.consistencyModels || []).map((m) => `<option value="${esc(m.id)}" ${cfg.consistencyModel === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>
+              <label class="igs-settings-field"><span>重绘强度</span><input id="mConsStr" type="number" step="0.05" min="0.1" max="1" value="${Number(cfg.consistencyStrength ?? 0.6)}"/></label>
+            </div>
+            <div class="igs-source-filter-grid is-wide">
+              ${igsSwitchHtml('mWaitOn', cfg.waitCg?.enabled, '开启过场等待图')}
+              <label class="igs-settings-field"><select id="mWaitWv">${(d.worldviews || []).map((w) => `<option value="${esc(w.id)}" ${cfg.waitCg?.worldview === w.id ? 'selected' : ''}>${esc(w.label)}</option>`).join('')}</select></label>
+            </div>
+            ${igsSwitchHtml('mAutoAdopt', cfg.autoAdoptNewOutfits, '剧情新衣服自动收入固定衣柜')}
+            <div class="igs-settings-row">
+              <span></span>
+              <button id="mSaveControl" class="igs-settings-action is-active" type="button">保存设置</button>
+            </div>
           </div>
         </div>
       `;
@@ -363,34 +397,44 @@
       const cur = curKey ? dnaMap[curKey] || {} : {};
       const views = cur.views || {};
       return `
-        <div class="sp-card">
-          <div class="sp-row">
-            <span class="sp-card-title">角色外貌（${keys.length}）</span>
-            <div class="sp-actions">
-              <button id="mNewChar" class="sp-btn" type="button">新建</button>
-              <button id="mImportIgs" class="sp-btn" type="button">导入酒馆资料</button>
+        <div class="igs-settings-grid">
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">角色外貌（${keys.length}）</div>
+              <div class="igs-text-links">
+                <button id="mNewChar" class="igs-review-link is-primary" type="button">新建</button>
+                <span>·</span>
+                <button id="mImportIgs" class="igs-review-link" type="button">导入酒馆资料</button>
+              </div>
+            </div>
+            <div class="igs-trait-row">
+              ${keys.map((k) => `<button class="igs-trait-chip ${k === curKey ? 'is-active' : ''}" data-pick-char="${esc(k)}" type="button">${esc(k)}${d.assets?.userCharacter === k ? ' · 主角' : ''}</button>`).join('') || '<span class="igs-source-filter-note">暂无已建档角色</span>'}
             </div>
           </div>
-          <div class="sp-chips">
-            ${keys.map((k) => `<button class="sp-chip ${k === curKey ? 'is-active' : ''}" data-pick-char="${esc(k)}" type="button">${esc(k)}</button>`).join('') || '<span class="sp-muted">暂无已建档角色</span>'}
-          </div>
-        </div>
-        <div class="sp-card">
-          <div class="sp-grid-2">
-            <label class="sp-field"><span>角色名</span><input id="mDnaName" class="sp-input" value="${esc(curKey)}"/></label>
-            <label class="sp-field"><span>别名</span><input id="mDnaAlias" class="sp-input" value="${esc((d.assets?.characterAliases?.[curKey] || []).join(', '))}"/></label>
-          </div>
-          <div class="sp-grid-2">
-            <label class="sp-field"><span>性格</span><input id="mDnaPers" class="sp-input" value="${esc(cur.personality || '')}"/></label>
-            <label class="sp-switch" style="padding-top:16px;"><input id="mDnaUser" type="checkbox" ${d.assets?.userCharacter === curKey && curKey ? 'checked' : ''}/><span>设为主角</span></label>
-          </div>
-          ${[['full_body', '全身'], ['half_body', '半身'], ['portrait', '头像']].map(([v, lbl]) => `
-            <label class="sp-field"><span>${lbl}外貌（正向英文标签）</span><textarea class="sp-textarea" data-dna-subj="${v}" rows="2">${esc(views[v]?.subject || '')}</textarea></label>
-            <input class="sp-input" data-dna-neg="${v}" value="${esc(views[v]?.negative || '')}" placeholder="${lbl}排除项（可选）"/>
-          `).join('')}
-          <div class="sp-row">
-            ${curKey ? `<button id="mDelChar" class="sp-btn sp-btn-danger" type="button">删除</button>` : '<span></span>'}
-            <button id="mSaveDna" class="sp-btn sp-btn-primary" type="button">保存外貌</button>
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">${curKey ? esc(curKey) : '新增角色'}</div>
+              ${curKey ? `<button id="mDelChar" class="igs-review-link" style="color:var(--igs-settings-danger);" type="button">删除</button>` : ''}
+            </div>
+            <div class="igs-source-filter-grid">
+              <label class="igs-settings-field"><span>角色名</span><input id="mDnaName" value="${esc(curKey)}" placeholder="如：林见微"/></label>
+              <label class="igs-settings-field"><span>别名</span><input id="mDnaAlias" value="${esc((d.assets?.characterAliases?.[curKey] || []).join(', '))}"/></label>
+            </div>
+            <div class="igs-source-filter-grid is-wide">
+              <label class="igs-settings-field"><span>稳定性格</span><input id="mDnaPers" value="${esc(cur.personality || '')}"/></label>
+              ${igsSwitchHtml('mDnaUser', d.assets?.userCharacter === curKey && Boolean(curKey), '设为主角')}
+            </div>
+            ${[['full_body', '全身外貌'], ['half_body', '半身外貌'], ['portrait', '头像外貌']].map(([v, lbl]) => `
+              <div class="igs-settings-field">
+                <span>${lbl}（正向英文标签）</span>
+                <textarea data-dna-subj="${v}" rows="2">${esc(views[v]?.subject || '')}</textarea>
+                <input data-dna-neg="${v}" value="${esc(views[v]?.negative || '')}" placeholder="${lbl}排除项（可选）"/>
+              </div>
+            `).join('')}
+            <div class="igs-settings-row">
+              <span class="igs-source-filter-note">同卡所有周目自动共用</span>
+              <button id="mSaveDna" class="igs-settings-action is-active" type="button">保存角色外貌</button>
+            </div>
           </div>
         </div>
       `;
@@ -403,45 +447,49 @@
       const curChar = state.selectedWardrobeChar;
       const outfits = Object.values((curChar && d.assets?.characterOutfits?.[curChar]) || {});
       return `
-        ${pending.length ? `
-          <div class="sp-card">
-            <div class="sp-card-title">新衣待确认（${pending.length}）</div>
-            ${pending.map((c) => `
-              <div class="sp-block">
-                <div class="sp-row"><strong>${esc(c.characterKey)} · ${esc(c.name)}</strong>
-                  <div class="sp-actions">
-                    <button class="sp-btn sp-btn-primary" data-cand-adopt="${esc(c.id)}" type="button">收入</button>
-                    <button class="sp-btn" data-cand-discard="${esc(c.id)}" type="button">忽略</button>
-                  </div>
-                </div>
-                <div class="sp-muted">${esc(c.description)}</div>
-              </div>`).join('')}
-          </div>` : ''}
-        <div class="sp-card">
-          <div class="sp-card-title">固定衣柜</div>
-          <div class="sp-chips">${charKeys.map((k) => `<button class="sp-chip ${k === curChar ? 'is-active' : ''}" data-pick-w="${esc(k)}" type="button">${esc(k)}</button>`).join('')}</div>
-          ${outfits.map((o) => `
-            <div class="sp-block">
-              <div class="sp-row"><strong>${esc(o.name)}${o.isDefault ? '（默认）' : ''}</strong>
-                <div class="sp-actions">
-                  <button class="sp-btn" data-edit-o="${esc(o.name)}" type="button">编辑</button>
-                  <button class="sp-btn sp-btn-danger" data-del-o="${esc(o.name)}" type="button">删</button>
-                </div>
+        <div class="igs-settings-grid">
+          ${pending.length ? `
+            <div class="igs-source-filter">
+              <div class="igs-source-filter-title">待确认服装词（${pending.length}）</div>
+              <div class="igs-edit-card">
+                ${pending.map((c) => `
+                  <div class="igs-edit-row">
+                    <div class="igs-edit-main"><b>${esc(c.characterKey)} · ${esc(c.name)}</b><span>${esc(c.description)}</span></div>
+                    <div class="igs-edit-ops">
+                      <button class="igs-settings-action is-active" data-cand-adopt="${esc(c.id)}" type="button">收入</button>
+                      <button class="igs-settings-action" data-cand-discard="${esc(c.id)}" type="button">忽略</button>
+                    </div>
+                  </div>`).join('')}
               </div>
-              <div class="sp-muted">${esc(o.description || '')}</div>
-            </div>`).join('') || '<div class="sp-muted">暂无固定衣装</div>'}
-        </div>
-        <div class="sp-card">
-          <div class="sp-card-title">新增 / 修改衣装</div>
-          <div class="sp-grid-2">
-            <label class="sp-field"><span>角色</span><input id="mOwChar" class="sp-input" value="${esc(curChar)}"/></label>
-            <label class="sp-field"><span>衣装名</span><input id="mOwName" class="sp-input"/></label>
+            </div>` : ''}
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-title">衣柜提示词</div>
+            <div class="igs-trait-row">${charKeys.map((k) => `<button class="igs-trait-chip ${k === curChar ? 'is-active' : ''}" data-pick-w="${esc(k)}" type="button">${esc(k)}</button>`).join('')}</div>
+            ${outfits.length ? `
+              <div class="igs-edit-card">
+                ${outfits.map((o) => `
+                  <div class="igs-edit-row">
+                    <div class="igs-edit-main"><b>${esc(o.name)}${o.isDefault ? '（默认）' : ''}</b><span>${esc(o.description || '')}</span></div>
+                    <div class="igs-edit-ops">
+                      <button class="igs-settings-action" data-edit-o="${esc(o.name)}" type="button">编辑</button>
+                      <button class="igs-settings-action is-danger" data-del-o="${esc(o.name)}" type="button">删除</button>
+                    </div>
+                  </div>`).join('')}
+              </div>` : '<div class="igs-source-filter-note">暂无固定衣装</div>'}
           </div>
-          <label class="sp-field"><span>完整衣装标签</span><textarea id="mOwDesc" class="sp-textarea" rows="2"></textarea></label>
-          <label class="sp-field"><span>半身衣装标签（可选）</span><textarea id="mOwHalf" class="sp-textarea" rows="2"></textarea></label>
-          <div class="sp-row">
-            <label class="sp-switch"><input id="mOwDef" type="checkbox"/><span>设为默认</span></label>
-            <button id="mSaveOutfit" class="sp-btn sp-btn-primary" type="button">保存衣装</button>
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-title">新增 / 修改衣装</div>
+            <div class="igs-source-filter-grid">
+              <label class="igs-settings-field"><span>所属角色</span><input id="mOwChar" value="${esc(curChar)}"/></label>
+              <label class="igs-settings-field"><span>衣装名</span><input id="mOwName"/></label>
+            </div>
+            <label class="igs-settings-field"><span>完整衣装标签</span><textarea id="mOwDesc" rows="2"></textarea></label>
+            <label class="igs-settings-field"><span>半身衣装标签（可选）</span><textarea id="mOwHalf" rows="2"></textarea></label>
+            ${igsSwitchHtml('mOwDef', false, '设为默认穿着')}
+            <div class="igs-settings-row">
+              <span></span>
+              <button id="mSaveOutfit" class="igs-settings-action is-active" type="button">保存衣装</button>
+            </div>
           </div>
         </div>
       `;
@@ -449,22 +497,23 @@
 
     if (state.cgTab === 'gallery') {
       const list = d.gallery || [];
-      if (!list.length) return `<div class="sp-card sp-empty">本周目暂无剧情 CG</div>`;
       return `
-        <div class="sp-card">
-          <div class="sp-card-title">本周目 CG 库（${list.length}）</div>
-          <div class="sp-gallery">
-            ${list.map((g) => `
-              <div class="sp-g-item">
-                <img class="sp-g-thumb" data-g-thumb="${esc(g.id)}" alt="${esc(g.analysis || 'CG')}"/>
-                <div class="sp-g-meta">
-                  <div class="sp-g-title">${esc(g.analysis || '剧情画面')}</div>
-                  <div class="sp-actions">
-                    <button class="sp-btn" data-g-reroll="${esc(g.id)}" type="button">重画</button>
-                    <button class="sp-btn sp-btn-danger" data-g-del="${esc(g.id)}" type="button">删</button>
-                  </div>
-                </div>
-              </div>`).join('')}
+        <div class="igs-settings-grid">
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-title">CG 库（${list.length}）</div>
+            <div class="igs-source-filter-note">${list.length ? '本周目已生成的 CG。' : '本周目暂无剧情 CG。'}</div>
+            ${list.length ? `
+              <div class="igs-image-cg-grid">
+                ${list.map((g) => `
+                  <div class="igs-image-cg-tile">
+                    <img data-g-thumb="${esc(g.id)}" alt="${esc(g.analysis || 'CG')}"/>
+                    <div class="igs-image-cg-title">${esc(g.analysis || '剧情画面')}</div>
+                    <div class="igs-image-cg-ops">
+                      <button data-g-reroll="${esc(g.id)}" type="button">重画</button>
+                      <button class="is-danger" data-g-del="${esc(g.id)}" type="button">删除</button>
+                    </div>
+                  </div>`).join('')}
+              </div>` : ''}
           </div>
         </div>
       `;
@@ -472,15 +521,17 @@
 
     const logs = d.logs || [];
     return `
-      <div class="sp-card">
-        <div class="sp-card-title">附加提示词与补充规则</div>
-        <label class="sp-field"><span>亲密温和模式本地附加词</span><textarea id="mNsfwExtra" class="sp-textarea" rows="2">${esc(cfg.nsfwExtra || '')}</textarea></label>
-        <label class="sp-field"><span>写词补充要求</span><textarea id="mAppendix" class="sp-textarea" rows="2">${esc(cfg.customSystemAppendix || '')}</textarea></label>
-        <div class="sp-row"><span></span><button id="mSavePresets" class="sp-btn sp-btn-primary" type="button">保存</button></div>
-      </div>
-      <div class="sp-card">
-        <div class="sp-card-title">最近记录（${logs.length}）</div>
-        ${logs.slice(0, 20).map((l) => `<div class="sp-block"><div>${esc(l.message)}</div><div class="sp-muted">${esc(String(l.time || '').replace('T', ' ').slice(0, 19))}</div></div>`).join('') || '<div class="sp-muted">暂无记录</div>'}
+      <div class="igs-settings-grid">
+        <div class="igs-source-filter">
+          <div class="igs-source-filter-title">生图提示词补充</div>
+          <label class="igs-settings-field"><span>亲密温和模式本地附加词</span><textarea id="mNsfwExtra" rows="2">${esc(cfg.nsfwExtra || '')}</textarea></label>
+          <label class="igs-settings-field"><span>写词补充要求</span><textarea id="mAppendix" rows="2">${esc(cfg.customSystemAppendix || '')}</textarea></label>
+          <div class="igs-settings-row"><span></span><button id="mSavePresets" class="igs-settings-action is-active" type="button">保存补充词</button></div>
+        </div>
+        <div class="igs-source-filter">
+          <div class="igs-source-filter-title">生图日志（${logs.length}）</div>
+          ${logs.length ? `<div class="igs-image-log-list">${logs.slice(0, 20).map((l) => `<div class="igs-image-log-item"><div>${esc(l.message)}</div><div class="igs-image-log-time">${esc(String(l.time || '').replace('T', ' ').slice(0, 19))}</div></div>`).join('')}</div>` : '<div class="igs-source-filter-note">暂无记录</div>'}
+        </div>
       </div>
     `;
   }
@@ -503,14 +554,20 @@
 
   function renderDrawer() {
     if (!shadowRoot) return;
+    if (state.data?.activeCreamTheme && CREAM_THEMES[state.data.activeCreamTheme] && !state.themeSynced) {
+      state.tokens = { ...CREAM_THEMES[state.data.activeCreamTheme] };
+      applyThemeVars();
+    }
     const sel = shadowRoot.getElementById('spSaveSel');
     if (sel && state.data) {
       sel.innerHTML = (state.data.saves || []).map((s) => `<option value="${esc(s.saveName)}" ${s.saveName === state.data.activeSave ? 'selected' : ''}>${esc(s.saveName)}</option>`).join('') || '<option value="">无周目</option>';
     }
-    shadowRoot.querySelectorAll('.sp-p-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.mod === state.module));
+    const badge = shadowRoot.getElementById('spModBadge');
+    if (badge) badge.textContent = state.module === 'tts' ? '语音 TTS' : '剧情 CG';
+    shadowRoot.querySelectorAll('.igs-settings-nav-item').forEach((b) => b.classList.toggle('is-active', b.dataset.mod === state.module));
     const subNav = shadowRoot.getElementById('spSubNav');
     if (subNav) subNav.hidden = state.module !== 'cg';
-    shadowRoot.querySelectorAll('.sp-s-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === state.cgTab));
+    shadowRoot.querySelectorAll('.igs-page-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === state.cgTab));
     const body = shadowRoot.getElementById('spBody');
     if (body) {
       body.innerHTML = renderDrawerBody();
@@ -524,102 +581,125 @@
     shadowRoot = host.attachShadow({ mode: 'open' });
     shadowRoot.innerHTML = `
       <style>
-        :host { --sp-bg:#F6F1E5; --sp-card:#FDFBF7; --sp-soft:#F1ECE0; --sp-oat:#E6DFCE; --sp-input-bg:rgba(235,229,213,.58); --sp-text:#2F342F; --sp-strong:#1F241F; --sp-muted:#727A72; --sp-border:rgba(118,141,113,.22); --sp-border-strong:rgba(118,141,113,.36); --sp-accent:#768D71; --sp-accent-hover:#63795E; --sp-accent-strong:#4A6046; --sp-accent-fg:#fff; --sp-accent-soft:rgba(118,141,113,.15); --sp-toggle-off:rgba(110,120,108,.28); --sp-danger:#B44A39; font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,BlinkMacSystemFont,sans-serif; }
-        * { box-sizing:border-box; }
+        :host { --igs-settings-shell-bg:#FAF6EE; --igs-settings-panel:#F3EFE4; --igs-settings-surface:#F1ECE0; --igs-settings-field:#E9E3D3; --igs-settings-highlight:#E1DAC7; --igs-settings-raised:#FDFBF6; --igs-settings-paper:#EAE4D4; --igs-settings-line:rgba(118,141,113,.14); --igs-settings-line-strong:rgba(118,141,113,.28); --igs-settings-ink:#232623; --igs-settings-ink-2:#353835; --igs-settings-ink-3:#788078; --igs-settings-ink-4:#969E95; --igs-settings-accent:#768D71; --igs-settings-on-accent:#fff; --igs-settings-knob:#FDFBF6; --igs-settings-danger:#A64632; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI","Microsoft YaHei",sans-serif; }
+        * { box-sizing:border-box; box-shadow:none !important; }
         [hidden] { display:none !important; }
-        .sp-fab { position:fixed; right:14px; bottom:78px; z-index:2147483000; border:1px solid var(--sp-border-strong); background:var(--sp-card); color:var(--sp-strong); border-radius:999px; padding:8px 14px; font-size:13px; font-weight:700; box-shadow:0 6px 20px rgba(0,0,0,.14); cursor:pointer; }
-        .sp-backdrop { position:fixed; inset:0; z-index:2147483100; background:rgba(0,0,0,.38); display:flex; align-items:flex-end; justify-content:center; }
-        .sp-sheet { width:min(520px, 100vw); max-height:87vh; background:var(--sp-bg); color:var(--sp-text); border-radius:18px 18px 0 0; border-top:1px solid var(--sp-border-strong); box-shadow:0 -8px 28px rgba(0,0,0,.16); display:flex; flex-direction:column; overflow:hidden; font-size:13px; }
-        .sp-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px 9px; background:var(--sp-card); border-bottom:1px solid var(--sp-border); }
-        .sp-brand { display:flex; align-items:center; gap:7px; }
-        .sp-brand-mark { width:24px; height:24px; border-radius:7px; background:var(--sp-accent-soft); border:1px solid var(--sp-border-strong); color:var(--sp-accent-strong); font-weight:700; font-size:11.5px; display:inline-flex; align-items:center; justify-content:center; }
-        .sp-title { font-weight:700; font-size:14px; color:var(--sp-strong); }
-        /* L1: 一级通栏底线文件夹大页签 */
-        .sp-p-nav { display:grid; grid-template-columns:1fr 1fr; padding:0 12px; background:var(--sp-card); border-bottom:1px solid var(--sp-border-strong); }
-        .sp-p-tab { appearance:none; position:relative; border:none; background:transparent; color:var(--sp-muted); padding:10px 8px 11px; font-weight:600; font-size:13.5px; font-family:inherit; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; }
-        .sp-p-dot { width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.35; }
-        .sp-p-tab.is-active { color:var(--sp-strong); font-weight:700; background:linear-gradient(180deg, transparent 35%, var(--sp-accent-soft) 100%); }
-        .sp-p-tab.is-active .sp-p-dot { background:var(--sp-accent); opacity:1; transform:scale(1.15); }
-        .sp-p-tab.is-active::after { content:""; position:absolute; left:16px; right:16px; bottom:0; height:3px; border-radius:3px 3px 0 0; background:var(--sp-accent); }
-        .sp-tag-soon { font-size:10px; padding:1px 6px; border-radius:999px; background:var(--sp-soft); border:1px solid var(--sp-border); color:var(--sp-muted); font-weight:500; }
-        /* L2: 二级单行 5 等分凹槽托盘 + 浮起白卡 */
-        .sp-s-wrap { padding:9px 12px 3px; background:var(--sp-bg); }
-        .sp-s-nav { display:grid; grid-template-columns:repeat(5, 1fr); gap:3px; padding:3px; border-radius:11px; background:var(--sp-oat); border:1px solid var(--sp-border-strong); }
-        .sp-s-tab { appearance:none; border:1px solid transparent; background:transparent; color:var(--sp-muted); border-radius:8px; padding:6px 2px; font-family:inherit; font-size:12px; font-weight:600; line-height:1.2; text-align:center; white-space:nowrap; cursor:pointer; }
-        .sp-s-tab.is-active { background:var(--sp-card); color:var(--sp-accent-strong); border-color:var(--sp-border); font-weight:700; box-shadow:0 1px 4px rgba(32,40,31,.12); }
-        /* 内容区与清晰卡片 */
-        .sp-body { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:8px 12px 24px; display:flex; flex-direction:column; gap:10px; }
-        .sp-card { background:var(--sp-card); border:1px solid var(--sp-border-strong); border-radius:13px; padding:11px 12px; box-shadow:0 2px 8px rgba(42,52,41,.06); display:flex; flex-direction:column; gap:9px; }
-        .sp-card-title { font-weight:700; font-size:13px; color:var(--sp-strong); display:inline-flex; align-items:center; gap:7px; }
-        .sp-card-title::before { content:""; width:3px; height:13px; border-radius:2px; background:var(--sp-accent); display:inline-block; }
-        .sp-status-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border-radius:9px; background:var(--sp-soft); border:1px solid var(--sp-border); }
-        .sp-status-pill { display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--sp-muted); white-space:nowrap; }
-        .sp-status-pill.is-ok { color:var(--sp-accent-strong); font-weight:600; }
-        .sp-status-pill::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
-        /* L3: 迷你作用域滑块 & 角色软标签 */
-        .sp-scope-seg { display:inline-grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; padding:2px; border-radius:999px; background:var(--sp-oat); border:1px solid var(--sp-border); }
-        .sp-scope-btn { appearance:none; border:none; background:transparent; color:var(--sp-muted); border-radius:999px; padding:3px 9px; font-family:inherit; font-size:11px; font-weight:600; cursor:pointer; white-space:nowrap; }
-        .sp-scope-btn.is-active { background:var(--sp-card); color:var(--sp-accent-strong); box-shadow:0 1px 3px rgba(0,0,0,.10); }
-        .sp-chips { display:flex; flex-wrap:wrap; gap:6px; }
-        .sp-chip { appearance:none; border:1px solid var(--sp-border-strong); background:var(--sp-soft); color:var(--sp-text); border-radius:8px; padding:4px 10px; font-family:inherit; font-size:12px; font-weight:500; cursor:pointer; }
-        .sp-chip.is-active { background:var(--sp-accent-soft); color:var(--sp-accent-strong); border-color:var(--sp-accent); font-weight:700; }
-        /* 表单与圆角拨动开关 */
-        .sp-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-        .sp-grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-        .sp-field { display:flex; flex-direction:column; gap:4px; font-size:11.5px; color:var(--sp-muted); min-width:0; }
-        .sp-sub-group { padding:8px 10px; border-radius:10px; background:var(--sp-soft); border:1px solid var(--sp-border); display:flex; flex-direction:column; gap:6px; }
-        .sp-input, .sp-select, .sp-textarea { width:100%; border:1px solid var(--sp-border-strong); background:var(--sp-input-bg); color:var(--sp-strong); border-radius:8px; padding:7px 9px; font-size:12.5px; font-family:inherit; outline:none; }
-        .sp-input:focus, .sp-select:focus, .sp-textarea:focus { border-color:var(--sp-accent); background:var(--sp-card); }
-        .sp-switch { display:inline-flex; align-items:center; gap:7px; font-size:12.5px; font-weight:500; color:var(--sp-strong); cursor:pointer; }
-        .sp-switch input[type="checkbox"] { appearance:none; -webkit-appearance:none; width:34px; height:19px; border-radius:999px; background:var(--sp-toggle-off); position:relative; cursor:pointer; flex-shrink:0; margin:0; transition:background .18s ease; }
-        .sp-switch input[type="checkbox"]::after { content:""; position:absolute; top:2px; left:2px; width:15px; height:15px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.22); transition:transform .18s ease; }
-        .sp-switch input[type="checkbox"]:checked { background:var(--sp-accent); }
-        .sp-switch input[type="checkbox"]:checked::after { transform:translateX(15px); }
-        /* L4: 操作按钮 */
-        .sp-btn { appearance:none; border:1px solid var(--sp-border-strong); background:var(--sp-card); color:var(--sp-strong); border-radius:9px; padding:7px 11px; font-family:inherit; font-size:12.5px; font-weight:600; cursor:pointer; white-space:nowrap; }
-        .sp-btn-sm { padding:4px 9px; font-size:11.5px; border-radius:7px; }
-        .sp-btn-primary { background:var(--sp-accent); color:var(--sp-accent-fg); border-color:var(--sp-accent); box-shadow:0 2px 6px rgba(118,141,113,.25); }
-        .sp-btn-danger { background:rgba(180,74,57,.10); color:var(--sp-danger); border-color:rgba(180,74,57,.35); }
-        .sp-actions { display:flex; flex-wrap:wrap; gap:6px; }
-        .sp-actions-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-        .sp-block { border-top:1px dashed var(--sp-border); padding-top:6px; display:flex; flex-direction:column; gap:5px; }
-        .sp-block-title { font-weight:700; font-size:12px; color:var(--sp-strong); }
-        .sp-muted { color:var(--sp-muted); font-size:11.5px; word-break:break-word; }
-        .sp-empty { text-align:center; padding:24px 12px; }
-        .sp-gallery { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-        .sp-g-item { border:1px solid var(--sp-border-strong); border-radius:10px; overflow:hidden; background:var(--sp-soft); }
-        .sp-g-thumb { width:100%; aspect-ratio:4/3; object-fit:cover; background:var(--sp-oat); }
-        .sp-g-meta { padding:6px; display:flex; flex-direction:column; gap:4px; }
-        .sp-g-title { font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-        .sp-toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:#232623; color:#fff; padding:7px 14px; border-radius:999px; font-size:12px; z-index:2147483200; }
+        .sp-fab { position:fixed; right:14px; bottom:78px; z-index:2147483000; border:0; background:var(--igs-settings-surface); color:var(--igs-settings-ink); border-radius:6px; padding:8px 14px; font-size:13px; font-weight:600; cursor:pointer; }
+        .sp-backdrop { position:fixed; inset:0; z-index:2147483100; background:rgba(0,0,0,.36); display:flex; align-items:flex-end; justify-content:center; }
+        .igs-settings-shell { position:relative; width:min(540px, 100vw); height:84vh; background:var(--igs-settings-shell-bg); color:var(--igs-settings-ink); border:0; border-radius:8px 8px 0 0; display:flex; flex-direction:column; overflow:hidden; font-size:13px; }
+        .igs-settings-head { height:50px; display:flex; align-items:center; gap:8px; padding:0 12px 0 14px; flex-shrink:0; }
+        .igs-settings-nav-toggle { width:32px; height:32px; margin-left:-4px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:6px; background:transparent; color:var(--igs-settings-ink-2); cursor:pointer; }
+        .igs-settings-nav-toggle i { position:relative; display:block; width:15px; height:2px; background:currentColor; }
+        .igs-settings-nav-toggle i::before, .igs-settings-nav-toggle i::after { content:""; position:absolute; left:0; width:15px; height:2px; background:currentColor; }
+        .igs-settings-nav-toggle i::before { top:-5px; }
+        .igs-settings-nav-toggle i::after { top:5px; }
+        .igs-title-btn { border:0; background:transparent; padding:4px 6px; margin-left:-4px; border-radius:6px; display:inline-flex; align-items:center; gap:7px; font:inherit; color:inherit; cursor:pointer; }
+        .igs-settings-title { font-weight:600; font-size:14.5px; letter-spacing:.06em; color:var(--igs-settings-ink); }
+        .igs-cat-pill { height:22px; padding:0 8px; border-radius:4px; background:var(--igs-settings-field); color:var(--igs-settings-ink-3); font-size:11px; line-height:22px; }
+        .igs-settings-close { border:0; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); border-radius:6px; width:32px; height:32px; padding:0; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0; }
+        .igs-settings-close svg { width:15px; height:15px; }
+        .igs-settings-main { flex:1; min-height:0; display:flex; position:relative; overflow:hidden; }
+        .igs-settings-nav { position:absolute; left:0; top:0; bottom:0; z-index:6; width:min(184px, 68%); display:flex; flex-direction:column; gap:2px; padding:6px 10px 14px; background:var(--igs-settings-panel); transform:translateX(-100%); visibility:hidden; transition:transform .18s ease,visibility 0s linear .18s; }
+        .igs-settings-nav-mask { position:absolute; inset:0; z-index:5; background:rgba(0,0,0,.28); display:none; }
+        .igs-settings-shell[data-igs-nav="open"] .igs-settings-nav { transform:none; visibility:visible; transition:transform .18s ease,visibility 0s; }
+        .igs-settings-shell[data-igs-nav="open"] .igs-settings-nav-mask { display:block; }
+        .igs-settings-nav-group { padding:8px 12px 4px; font-size:10.5px; color:var(--igs-settings-ink-4); }
+        .igs-settings-nav-item { display:flex; align-items:center; justify-content:space-between; width:100%; border:0; background:transparent; color:var(--igs-settings-ink-3); padding:9px 12px; border-radius:4px; font:inherit; font-size:12.5px; text-align:left; cursor:pointer; }
+        .igs-settings-nav-item.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
+        .igs-settings-content { flex:1; min-width:0; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:4px 14px 24px; }
+        .igs-page-tabs { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; margin:0 0 12px; padding:3px; border:0; background:var(--igs-settings-field); border-radius:6px; }
+        .igs-page-tab { height:32px; padding:0 6px; border:0; border-radius:4px; background:transparent; color:var(--igs-settings-ink-3); font:inherit; font-size:12px; text-align:center; white-space:nowrap; cursor:pointer; }
+        .igs-page-tab.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
+        .igs-settings-grid { display:flex; flex-direction:column; gap:12px; }
+        .igs-source-filter { padding:14px 15px; border:0; border-radius:6px; background:var(--igs-settings-surface); display:flex; flex-direction:column; gap:11px; }
+        .igs-source-filter-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .igs-source-filter-title { font-size:13px; font-weight:600; letter-spacing:.04em; color:var(--igs-settings-ink); }
+        .igs-source-filter-note { font-size:11.5px; color:var(--igs-settings-ink-4); word-break:break-word; }
+        .igs-source-filter-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 12px; align-items:end; }
+        @media (max-width:400px) { .igs-source-filter-grid.is-wide { grid-template-columns:1fr; } }
+        .igs-settings-action { border:0; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); border-radius:6px; height:34px; padding:0 12px; font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
+        .igs-settings-action.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); }
+        .igs-settings-action.is-danger { color:var(--igs-settings-danger); }
+        .igs-stats-hero-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+        .igs-settings-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+        .igs-text-links { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--igs-settings-ink-3); }
+        .igs-review-link { border:0; background:transparent; padding:2px 6px; border-radius:4px; color:var(--igs-settings-ink-3); font:inherit; font-size:12px; cursor:pointer; }
+        .igs-review-link.is-primary { color:var(--igs-settings-accent); font-weight:600; }
+        .igs-segmented { height:32px; display:inline-grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; padding:3px; border:0; background:var(--igs-settings-field); border-radius:6px; }
+        .igs-segmented-btn { height:26px; padding:0 9px; border:0; border-radius:4px; background:transparent; color:var(--igs-settings-ink-3); font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap; }
+        .igs-segmented-btn.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
+        .igs-switch { height:38px; width:100%; display:flex; align-items:center; gap:10px; border:0; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); border-radius:6px; padding:0 12px; cursor:pointer; font-size:12.5px; user-select:none; }
+        .igs-switch input { position:absolute; opacity:0; width:0; height:0; pointer-events:none; }
+        .igs-switch i { width:30px; height:18px; border-radius:5px; background:var(--igs-settings-line-strong); position:relative; flex-shrink:0; transition:background-color .18s ease; }
+        .igs-switch i::after { content:""; position:absolute; width:14px; height:14px; top:2px; left:2px; border-radius:3px; background:var(--igs-settings-knob); transition:left .18s ease; }
+        .igs-switch:has(input:checked) { color:var(--igs-settings-ink); background:var(--igs-settings-highlight); }
+        .igs-switch:has(input:checked) i { background:var(--igs-settings-accent); }
+        .igs-switch:has(input:checked) i::after { left:14px; background:var(--igs-settings-on-accent); }
+        .igs-switch-note { margin-left:auto; font-size:11px; color:var(--igs-settings-ink-4); }
+        .igs-settings-field { display:flex; flex-direction:column; gap:5px; min-width:0; font-size:12px; color:var(--igs-settings-ink-3); }
+        .igs-settings-field input, .igs-settings-field select, .igs-settings-field textarea, .sp-head-sel { width:100%; border:0; background:var(--igs-settings-field); color:var(--igs-settings-ink); border-radius:6px; padding:8px 10px; font:inherit; font-size:12.5px; outline:none; }
+        .igs-settings-field input:focus, .igs-settings-field select:focus, .igs-settings-field textarea:focus { background:var(--igs-settings-raised); }
+        details.igs-settings-advanced { border:0; border-radius:6px; background:var(--igs-settings-field); }
+        details.igs-settings-advanced[open] { padding-bottom:12px; }
+        details.igs-settings-advanced > summary { display:flex; align-items:center; gap:8px; padding:9px 12px; font-size:12.5px; font-weight:500; color:var(--igs-settings-ink-2); cursor:pointer; list-style:none; }
+        details.igs-settings-advanced > summary::-webkit-details-marker { display:none; }
+        details.igs-settings-advanced > summary::after { content:""; width:6px; height:6px; margin-left:6px; border-right:1.5px solid var(--igs-settings-ink-3); border-bottom:1.5px solid var(--igs-settings-ink-3); transform:rotate(-45deg); transition:transform .15s; }
+        details.igs-settings-advanced[open] > summary::after { transform:rotate(45deg); }
+        .igs-adv-body { padding:2px 12px 0; display:flex; flex-direction:column; gap:8px; }
+        .igs-adv-body select, .igs-adv-body input { background:var(--igs-settings-surface); }
+        .igs-trait-row { display:flex; flex-wrap:wrap; gap:6px; }
+        .igs-trait-chip { height:28px; padding:0 11px; border:0; border-radius:4px; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); font:inherit; font-size:12px; cursor:pointer; }
+        .igs-trait-chip.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); font-weight:600; }
+        .igs-edit-card { display:flex; flex-direction:column; border:0; border-radius:4px; background:var(--igs-settings-field); padding:2px 12px; }
+        .igs-edit-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid var(--igs-settings-line); }
+        .igs-edit-row:last-child { border-bottom:0; }
+        .igs-edit-main { display:flex; flex-direction:column; gap:2px; min-width:0; font-size:12px; color:var(--igs-settings-ink-3); }
+        .igs-edit-main > b { font-size:12.5px; color:var(--igs-settings-ink); }
+        .igs-edit-ops { display:flex; gap:6px; flex-shrink:0; }
+        .igs-edit-card .igs-settings-action { height:28px; padding:0 10px; background:var(--igs-settings-raised); }
+        .igs-image-cg-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+        .igs-image-cg-tile { display:flex; flex-direction:column; gap:5px; font-size:11.5px; }
+        .igs-image-cg-tile img { width:100%; aspect-ratio:16/10; object-fit:cover; border:0; border-radius:4px; background:var(--igs-settings-paper); }
+        .igs-image-cg-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--igs-settings-ink-2); }
+        .igs-image-cg-ops { display:flex; gap:5px; }
+        .igs-image-cg-ops > button { height:26px; padding:0 8px; border:0; border-radius:4px; background:var(--igs-settings-paper); color:var(--igs-settings-ink-2); font:inherit; font-size:11px; cursor:pointer; }
+        .igs-image-cg-ops > button.is-danger { color:var(--igs-settings-danger); }
+        .igs-image-log-list { display:flex; flex-direction:column; gap:3px; max-height:280px; overflow:auto; padding:8px; border:0; border-radius:6px; background:var(--igs-settings-field); font-family:ui-monospace,Consolas,monospace; font-size:11.5px; }
+        .igs-image-log-item { padding:4px 6px; color:var(--igs-settings-ink-2); }
+        .igs-image-log-time { font-size:10.5px; color:var(--igs-settings-ink-4); }
+        .sp-toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--igs-settings-ink); color:var(--igs-settings-shell-bg); padding:7px 14px; border-radius:6px; font-size:12px; z-index:2147483200; }
       </style>
       <button id="spFab" class="sp-fab" hidden type="button">月台</button>
       <div id="spBackdrop" class="sp-backdrop" hidden>
-        <div class="sp-sheet">
-          <div class="sp-head">
-            <div class="sp-brand">
-              <span class="sp-brand-mark">月</span>
-              <span class="sp-title">故事月台</span>
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <select id="spSaveSel" class="sp-select" style="max-width:146px;padding:4px 7px;font-size:12px;background:var(--sp-soft);"></select>
-              <button id="spClose" class="sp-btn sp-btn-sm" type="button">收起</button>
+        <div id="spSheet" class="igs-settings-shell" data-igs-nav="closed">
+          <div class="igs-settings-head">
+            <button id="spNavBtn" type="button" class="igs-settings-nav-toggle" aria-label="分类菜单"><i></i></button>
+            <button id="spTitleBtn" type="button" class="igs-title-btn">
+              <span class="igs-settings-title">故事月台</span>
+              <span id="spModBadge" class="igs-cat-pill">剧情 CG</span>
+            </button>
+            <div style="flex:1;"></div>
+            <select id="spSaveSel" class="sp-head-sel" style="width:auto;max-width:138px;height:30px;padding:0 8px;font-size:12px;"></select>
+            <button id="spClose" class="igs-settings-close" type="button" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </div>
+          <div class="igs-settings-main">
+            <nav class="igs-settings-nav">
+              <div class="igs-settings-nav-group">平行模块</div>
+              <button class="igs-settings-nav-item is-active" data-mod="cg" type="button">剧情 CG</button>
+              <button class="igs-settings-nav-item" data-mod="tts" type="button"><span>语音（TTS）</span><span style="font-size:10px;opacity:.6;">待开发</span></button>
+            </nav>
+            <div id="spNavMask" class="igs-settings-nav-mask"></div>
+            <div class="igs-settings-content">
+              <div id="spSubNav" class="igs-page-tabs">
+                <button class="igs-page-tab is-active" data-tab="control" type="button">生图</button>
+                <button class="igs-page-tab" data-tab="dna" type="button">角色</button>
+                <button class="igs-page-tab" data-tab="wardrobe" type="button">衣柜</button>
+                <button class="igs-page-tab" data-tab="gallery" type="button">CG库</button>
+                <button class="igs-page-tab" data-tab="presets" type="button">日志</button>
+              </div>
+              <div id="spBody"></div>
             </div>
           </div>
-          <div class="sp-p-nav">
-            <button class="sp-p-tab is-active" data-mod="cg" type="button"><span class="sp-p-dot"></span><span>剧情 CG</span></button>
-            <button class="sp-p-tab" data-mod="tts" type="button"><span class="sp-p-dot"></span><span>语音（TTS）</span><span class="sp-tag-soon">待开发</span></button>
-          </div>
-          <div id="spSubNav" class="sp-s-wrap">
-            <div class="sp-s-nav">
-              <button class="sp-s-tab is-active" data-tab="control" type="button">总控</button>
-              <button class="sp-s-tab" data-tab="dna" type="button">角色DNA</button>
-              <button class="sp-s-tab" data-tab="wardrobe" type="button">衣柜</button>
-              <button class="sp-s-tab" data-tab="gallery" type="button">CG库</button>
-              <button class="sp-s-tab" data-tab="presets" type="button">预设</button>
-            </div>
-          </div>
-          <div id="spBody" class="sp-body"></div>
         </div>
       </div>
       <input id="spFile" type="file" accept=".json,application/json" hidden />
@@ -634,6 +714,9 @@
     fabBtn.addEventListener('click', () => toggleOpen());
     shadowRoot.getElementById('spClose').addEventListener('click', () => toggleOpen(false));
     drawerBackdrop.addEventListener('click', (e) => { if (e.target === drawerBackdrop) toggleOpen(false); });
+    shadowRoot.getElementById('spNavBtn').addEventListener('click', () => setNavOpen(!state.navOpen));
+    shadowRoot.getElementById('spTitleBtn').addEventListener('click', () => setNavOpen(!state.navOpen));
+    shadowRoot.getElementById('spNavMask').addEventListener('click', () => setNavOpen(false));
 
     shadowRoot.getElementById('spSaveSel').addEventListener('change', async (e) => {
       try {
@@ -644,12 +727,17 @@
       } catch (err) { showToast(err.message); }
     });
 
-    shadowRoot.querySelectorAll('.sp-p-tab').forEach((b) => {
-      b.addEventListener('click', () => { state.module = b.dataset.mod; renderDrawer(); });
+    shadowRoot.querySelectorAll('.igs-settings-nav-item').forEach((b) => {
+      b.addEventListener('click', () => { state.module = b.dataset.mod; setNavOpen(false); renderDrawer(); });
     });
-    shadowRoot.querySelectorAll('.sp-s-tab').forEach((b) => {
+    shadowRoot.querySelectorAll('.igs-page-tab').forEach((b) => {
       b.addEventListener('click', () => { state.cgTab = b.dataset.tab; renderDrawer(); });
     });
+
+    shadowRoot.getElementById('spBody').addEventListener('toggle', (e) => {
+      const det = e.target;
+      if (det?.tagName === 'DETAILS' && det.dataset.fold) state.openFolds[det.dataset.fold] = det.open;
+    }, true);
 
     shadowRoot.getElementById('spFile').addEventListener('change', async (e) => {
       const f = e.target.files?.[0];
@@ -683,11 +771,6 @@
         }
         if (t.dataset.quick === 'drawWait') {
           await sendBridgeAction('sendChat', { text: `请为周目「${saveName}」生成一张过场等待 CG（先运行 cg-bridge.mjs wait-cg ${saveName} 再调 nai_generate），出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。` });
-          toggleOpen(false);
-          return;
-        }
-        if (t.dataset.quick === 'openStudio') {
-          await sendBridgeAction('sendChat', { text: '请打开 NovelAI Studio 侧栏面板。' });
           toggleOpen(false);
           return;
         }
@@ -819,7 +902,7 @@
         if (t.dataset.gDel) {
           state.data = await sendBridgeAction('deleteCg', { saveName, cgId: t.dataset.gDel });
           renderDrawer();
-          showToast('已移出画廊');
+          showToast('已删除 CG');
           return;
         }
         if (t.id === 'mSavePresets') {
@@ -851,9 +934,8 @@
       else toggleOpen();
       return;
     }
-    if (d.type === 'agy-cream-theme-sync' && d.palette) {
-      state.theme = { ...state.theme, ...d.palette };
-      applyThemeVars();
+    if (d.type === 'agy-cream-theme-sync') {
+      syncCreamMessage(d);
       return;
     }
     if (d.type === 'story-platform-bridge-hello') {
@@ -864,7 +946,6 @@
         }
       } catch { /* ignore */ }
       registerWithQrDock();
-      hydrateChatLocalImages();
       return;
     }
     if (d.type === 'story-platform-sync') {
@@ -872,7 +953,6 @@
       state.data = d.state;
       registerWithQrDock();
       if (state.open) renderDrawer();
-      hydrateChatLocalImages();
       return;
     }
     if (d.type === 'story-platform-action-result' && d.requestId) {
@@ -901,15 +981,11 @@
   setInterval(() => {
     registerWithQrDock();
     if (!state.bridgeWin) pingBridge();
-    hydrateChatLocalImages();
   }, 5000);
 
   setTimeout(() => {
     if (!state.qrDockActive && fabBtn) fabBtn.hidden = false;
   }, DOCK_FALLBACK_DELAY_MS);
-
-  const obs = new MutationObserver(() => hydrateChatLocalImages());
-  obs.observe(document.body, { childList: true, subtree: true });
 
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('打开故事月台（月台）', () => toggleOpen(true));
