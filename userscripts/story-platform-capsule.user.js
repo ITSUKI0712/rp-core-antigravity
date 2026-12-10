@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.5
+// @version      0.2.6
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -694,20 +694,24 @@
     const cfg = d.config || d.globalConfig || {};
     if (state.cgTab === 'control') {
       const ov = cfg.overrides || { cg: {}, nsfwCg: {}, waitCg: {} };
+      const saveTitle = d.activeSave ? `当前存档 · ${d.activeSave}` : '当前存档';
       const kinds = [['cg', '日常剧情 CG'], ['nsfwCg', '亲密剧情 CG'], ['waitCg', '过场等待 CG']];
       return h('div', { className: 'igs-settings-grid' },
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
-            h('div', { className: 'igs-source-filter-title' }, '剧情 CG'),
+            h('div', { className: 'igs-source-filter-title', title: saveTitle }, saveTitle),
+            h('span', { className: 'igs-source-filter-note' }, d.nai?.installed ? '已就绪' : '未连接'),
           ),
-          igsSwitchNode('mEnabled', cfg.enabled, '开启自动剧情 CG', d.nai?.installed ? '已就绪' : ''),
+          igsSwitchNode('mEnabled', cfg.enabled, '本存档开启自动剧情 CG'),
           h('div', { className: 'igs-stats-hero-actions' },
             h('button', { className: 'igs-settings-action is-active', 'data-quick': 'drawFloor', type: 'button' }, '为本楼补画 CG'),
             h('button', { className: 'igs-settings-action', 'data-quick': 'drawWait', type: 'button' }, '画一张过场图'),
           ),
         ),
+        h('div', { className: 'igs-section-label' }, h('span', null, '全局生图设置')),
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-title' }, '触发频率与张数'),
+          igsSwitchNode('mDefaultNewSave', cfg.defaultNewSaveEnabled, '新开存档默认开启自动剧情 CG'),
           h('div', { className: 'igs-source-filter-grid is-wide' },
             igsSwitchNode('mInterlude', cfg.interludeEnabled, '日常过场出图'),
             igsSwitchNode('mNsfw', cfg.nsfwEnabled, '亲密剧情出图'),
@@ -1165,10 +1169,11 @@
         .igs-page-tab { height:28px; padding:0 4px; border:0; border-radius:999px; background:transparent; color:var(--igs-settings-ink-3); font:inherit; font-size:12px; text-align:center; white-space:nowrap; cursor:pointer; }
         .igs-page-tab.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
         .igs-settings-grid { display:flex; flex-direction:column; gap:12px; }
+        .igs-section-label { display:flex; align-items:center; justify-content:space-between; padding:4px 4px 0; font-size:11.5px; font-weight:600; letter-spacing:.04em; color:var(--igs-settings-ink-3); }
         .igs-source-filter { padding:14px 15px; border:0; border-radius:6px; background:var(--igs-settings-surface); display:flex; flex-direction:column; gap:11px; }
-        .igs-source-filter-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 8px; }
-        .igs-source-filter-title { font-size:13px; font-weight:600; letter-spacing:.04em; color:var(--igs-settings-ink); white-space:nowrap; }
-        .igs-source-filter-note { font-size:11.5px; color:var(--igs-settings-ink-4); word-break:break-word; }
+        .igs-source-filter-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:nowrap; gap:6px 8px; min-width:0; }
+        .igs-source-filter-title { font-size:13px; font-weight:600; letter-spacing:.04em; color:var(--igs-settings-ink); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .igs-source-filter-note { font-size:11.5px; color:var(--igs-settings-ink-4); flex-shrink:0; word-break:break-word; }
         .igs-source-filter-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 12px; align-items:end; }
         @media (max-width:400px) { .igs-source-filter-grid.is-wide { grid-template-columns:1fr; } }
         .igs-settings-action { border:0; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); border-radius:6px; height:34px; padding:0 12px; font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
@@ -1405,8 +1410,19 @@
       }
     });
 
+    let saveQueue = Promise.resolve();
+    let latestSaveSeq = 0;
+    function enqueueSave(runner) {
+      const mySeq = ++latestSaveSeq;
+      const p = saveQueue.then(() => runner(mySeq));
+      saveQueue = p.catch(() => {});
+      return p;
+    }
+
     shadowRoot.getElementById('spSaveSel').addEventListener('change', async (e) => {
       try {
+        flushAutoSave();
+        await saveQueue;
         state.data = await sendBridgeAction('getState', { saveName: e.target.value });
         state.selectedChar = '';
         state.selectedWardrobeChar = '';
@@ -1419,7 +1435,8 @@
 
     const q = (id) => shadowRoot.getElementById(id);
 
-    async function saveControlNow(opts = {}) {
+    function saveControlNow(opts = {}) {
+      if (!q('mEnabled')) return Promise.resolve();
       const saveName = state.data?.activeSave || '';
       const prevGlobalId = Number(state.data?.nai?.defaultArtistId ?? -1);
       const prevGlobalName = (state.data?.nai?.artists || []).find((a) => Number(a.id) === prevGlobalId)?.name || '';
@@ -1449,77 +1466,90 @@
           size: shadowRoot.querySelector(`[data-ov-size="${k}"]`)?.value || '1216x832',
         };
       }
-      state.data = await sendBridgeAction('saveConfig', {
-        saveName,
-        scope: 'global',
-        patch: {
-          globalArtistId: Number.isFinite(globalArtistId) ? globalArtistId : -1,
-          enabled: Boolean(q('mEnabled')?.checked),
-          interludeEnabled: Boolean(q('mInterlude')?.checked),
-          nsfwEnabled: Boolean(q('mNsfw')?.checked),
-          interludeProbability: Number(q('mProb')?.value ?? 100),
-          interludeMaxCount: Number(q('mMax')?.value ?? 1),
-          nsfwCount: Number(q('mNsfwCount')?.value ?? 1),
-          minBodyChars: Number(q('mMinChars')?.value ?? 50),
-          partitionEnabled: Boolean(q('mPart')?.checked),
-          overrides,
-          scheme: q('mScheme')?.value || 'standard',
-          cgSubject: q('mSubj')?.value || 'character',
-          consistencyModel: q('mConsModel')?.value || 'nai-diffusion-5-full-inpainting',
-          consistencyStrength: Number(q('mConsStr')?.value ?? 0.6),
-          waitCg: { enabled: Boolean(q('mWaitOn')?.checked), mode: 'library', worldview: q('mWaitWv')?.value || 'modern' },
-          autoAdoptNewOutfits: Boolean(q('mAutoAdopt')?.checked),
-        },
-      });
-      registerWithQrDock();
-      if (opts.rerender) {
-        renderDrawer();
-      } else {
-        for (const k of ['cg', 'nsfwCg', 'waitCg']) {
-          const noteEl = shadowRoot.querySelector(`.igs-fold-card[data-fold="${k}"] > .igs-fold-head .igs-switch-note`);
-          if (noteEl) noteEl.textContent = overrides[k]?.artistName || '跟随全局';
+      const patch = {
+        globalArtistId: Number.isFinite(globalArtistId) ? globalArtistId : -1,
+        enabled: Boolean(q('mEnabled')?.checked),
+        defaultNewSaveEnabled: Boolean(q('mDefaultNewSave')?.checked),
+        interludeEnabled: Boolean(q('mInterlude')?.checked),
+        nsfwEnabled: Boolean(q('mNsfw')?.checked),
+        interludeProbability: Number(q('mProb')?.value ?? 100),
+        interludeMaxCount: Number(q('mMax')?.value ?? 1),
+        nsfwCount: Number(q('mNsfwCount')?.value ?? 1),
+        minBodyChars: Number(q('mMinChars')?.value ?? 50),
+        partitionEnabled: Boolean(q('mPart')?.checked),
+        overrides,
+        scheme: q('mScheme')?.value || 'standard',
+        cgSubject: q('mSubj')?.value || 'character',
+        consistencyModel: q('mConsModel')?.value || 'nai-diffusion-5-full-inpainting',
+        consistencyStrength: Number(q('mConsStr')?.value ?? 0.6),
+        waitCg: { enabled: Boolean(q('mWaitOn')?.checked), mode: 'library', worldview: q('mWaitWv')?.value || 'modern' },
+        autoAdoptNewOutfits: Boolean(q('mAutoAdopt')?.checked),
+      };
+      return enqueueSave(async (mySeq) => {
+        const res = await sendBridgeAction('saveConfig', { saveName, scope: 'global', patch });
+        if (mySeq === latestSaveSeq) {
+          state.data = res;
+          registerWithQrDock();
+          if (opts.rerender && state.cgTab === 'control') {
+            renderDrawer();
+          } else {
+            for (const k of ['cg', 'nsfwCg', 'waitCg']) {
+              const noteEl = shadowRoot.querySelector(`.igs-fold-card[data-fold="${k}"] > .igs-fold-head .igs-switch-note`);
+              if (noteEl) noteEl.textContent = overrides[k]?.artistName || '跟随全局';
+            }
+          }
         }
-      }
-      if (!opts.silentToast) showToast('已保存');
+        if (!opts.silentToast) showToast('已保存');
+      });
     }
 
-    async function saveNaiConfigNow(opts = {}) {
+    function saveNaiConfigNow(opts = {}) {
+      if (!q('mNaiBaseUrl') && !q('mNaiDefModel') && !q('mNaiDefSteps')) return Promise.resolve();
+      const saveName = state.data?.activeSave || '';
+      const prev = state.data?.nai || {};
+      const patch = {
+        baseUrl: q('mNaiBaseUrl')?.value.trim() || prev.baseUrl || 'https://image.novelai.net',
+        proxy: q('mNaiProxy') ? q('mNaiProxy').value.trim() : (prev.proxy || ''),
+        decode: q('mNaiDecode')?.value || prev.decode || 'json',
+        defaultModel: q('mNaiDefModel')?.value || prev.defaultModel || '',
+        defaultSampler: q('mNaiDefSampler')?.value || prev.defaultSampler || 'k_euler_ancestral',
+        defaultSteps: Number(q('mNaiDefSteps')?.value ?? prev.defaultSteps ?? 28),
+        defaultScale: Number(q('mNaiDefScale')?.value ?? prev.defaultScale ?? 5),
+        qualityToggle: q('mNaiQuality') ? Boolean(q('mNaiQuality').checked) : Boolean(prev.qualityToggle),
+      };
+      return enqueueSave(async (mySeq) => {
+        const res = await sendBridgeAction('saveNaiConfig', { saveName, patch });
+        if (mySeq === latestSaveSeq) {
+          state.data = res;
+          if (opts.rerender && state.cgTab === 'connect') renderDrawer();
+        }
+        if (!opts.silentToast) showToast(opts.toastText || (res.naiSaveResult?.refreshed ? '已保存并刷新' : '已保存'));
+      });
+    }
+
+    function savePresetsNow(opts = {}) {
+      if (!q('mNsfwExtra') && !q('mAppendix')) return Promise.resolve();
       const saveName = state.data?.activeSave || '';
       const patch = {
-        baseUrl: q('mNaiBaseUrl')?.value.trim() || 'https://image.novelai.net',
-        proxy: q('mNaiProxy')?.value.trim() || '',
-        decode: q('mNaiDecode')?.value || 'auto',
-        defaultModel: q('mNaiDefModel')?.value || '',
-        defaultSampler: q('mNaiDefSampler')?.value || 'k_euler_ancestral',
-        defaultSteps: Number(q('mNaiDefSteps')?.value ?? 28),
-        defaultScale: Number(q('mNaiDefScale')?.value ?? 5),
-        qualityToggle: Boolean(q('mNaiQuality')?.checked),
+        nsfwExtra: q('mNsfwExtra')?.value.trim() || '',
+        customSystemAppendix: q('mAppendix')?.value.trim() || '',
       };
-      const res = await sendBridgeAction('saveNaiConfig', { saveName, patch });
-      state.data = res;
-      if (opts.rerender) renderDrawer();
-      if (!opts.silentToast) showToast(opts.toastText || (res.naiSaveResult?.refreshed ? '已保存并刷新' : '已保存'));
-    }
-
-    async function savePresetsNow(opts = {}) {
-      const saveName = state.data?.activeSave || '';
-      state.data = await sendBridgeAction('saveConfig', {
-        saveName,
-        scope: 'global',
-        patch: {
-          nsfwExtra: q('mNsfwExtra')?.value.trim() || '',
-          customSystemAppendix: q('mAppendix')?.value.trim() || '',
-        },
+      return enqueueSave(async (mySeq) => {
+        const res = await sendBridgeAction('saveConfig', { saveName, scope: 'global', patch });
+        if (mySeq === latestSaveSeq) {
+          state.data = res;
+          if (opts.rerender && state.cgTab === 'presets') renderDrawer();
+        }
+        if (!opts.silentToast) showToast('已保存');
       });
-      if (opts.rerender) renderDrawer();
-      if (!opts.silentToast) showToast('已保存');
     }
 
-    async function saveDnaNow(opts = {}) {
+    function saveDnaNow(opts = {}) {
+      if (!q('mDnaName')) return Promise.resolve();
       const key = q('mDnaName')?.value.trim();
       if (!key) {
         if (!opts.auto) showToast('请填写角色名');
-        return;
+        return Promise.resolve();
       }
       const saveName = state.data?.activeSave || '';
       const targetScope = state.creatingChar ? (state.dnaEditScope || 'card') : (state.selectedCharScope || 'card');
@@ -1531,25 +1561,26 @@
         };
       }
       const aliases = (q('mDnaAlias')?.value || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-      state.data = await sendBridgeAction('saveDna', {
-        saveName,
-        characterKey: key,
-        scope: targetScope,
-        payload: {
-          views,
-          aliases,
-          personality: q('mDnaPers')?.value.trim() || '',
-          isUserCharacter: Boolean(q('mDnaUser')?.checked),
-        },
+      const payload = {
+        views,
+        aliases,
+        personality: q('mDnaPers')?.value.trim() || '',
+        isUserCharacter: Boolean(q('mDnaUser')?.checked),
+      };
+      return enqueueSave(async (mySeq) => {
+        const res = await sendBridgeAction('saveDna', { saveName, characterKey: key, scope: targetScope, payload });
+        if (mySeq === latestSaveSeq) {
+          state.data = res;
+          state.creatingChar = false;
+          state.selectedChar = key;
+          state.selectedCharScope = targetScope;
+          if (opts.rerender && state.cgTab === 'dna') renderDrawer();
+        }
+        if (!opts.silentToast) showToast(opts.toastText || '已保存');
       });
-      state.creatingChar = false;
-      state.selectedChar = key;
-      state.selectedCharScope = targetScope;
-      if (opts.rerender) renderDrawer();
-      if (!opts.silentToast) showToast(opts.toastText || '已保存');
     }
 
-    function scheduleAutoSave(runner, delay = 450) {
+    function scheduleAutoSave(runner, delay = 300) {
       if (autoSaveTimer) clearTimeout(autoSaveTimer);
       pendingAutoSave = runner;
       if (delay <= 0) {
@@ -1597,7 +1628,7 @@
       const el = e.target;
       if (!el || !state.data) return;
       if (state.cgTab === 'control') {
-        const isCtrl = el.id === 'mGlobalArtist' || el.id === 'mEnabled' || el.id === 'mInterlude' || el.id === 'mNsfw'
+        const isCtrl = el.id === 'mGlobalArtist' || el.id === 'mEnabled' || el.id === 'mDefaultNewSave' || el.id === 'mInterlude' || el.id === 'mNsfw'
           || el.id === 'mPart' || el.id === 'mScheme' || el.id === 'mSubj' || el.id === 'mConsModel'
           || el.id === 'mWaitOn' || el.id === 'mWaitWv' || el.id === 'mAutoAdopt'
           || el.id === 'mProb' || el.id === 'mMax' || el.id === 'mNsfwCount' || el.id === 'mMinChars' || el.id === 'mConsStr'
@@ -1615,14 +1646,21 @@
         return;
       }
       if (state.cgTab === 'connect') {
-        if (el.id === 'mNaiDecode' || el.id === 'mNaiDefModel' || el.id === 'mNaiDefSampler' || el.id === 'mNaiQuality') {
+        if (['mNaiBaseUrl', 'mNaiProxy', 'mNaiDecode', 'mNaiDefModel', 'mNaiDefSampler', 'mNaiDefSteps', 'mNaiDefScale', 'mNaiQuality'].includes(el.id)) {
           scheduleAutoSave(() => saveNaiConfigNow(), 0);
         }
         return;
       }
+      if (state.cgTab === 'presets') {
+        if (el.id === 'mNsfwExtra' || el.id === 'mAppendix') {
+          scheduleAutoSave(() => savePresetsNow(), 0);
+        }
+        return;
+      }
       if (state.cgTab === 'dna' && !state.creatingChar) {
-        if (el.id === 'mDnaUser') {
-          scheduleAutoSave(() => saveDnaNow({ auto: true, rerender: true }), 0);
+        if (el.id === 'mDnaUser' || el.id === 'mDnaName' || el.id === 'mDnaAlias' || el.id === 'mDnaPers'
+          || el.hasAttribute('data-dna-subj') || el.hasAttribute('data-dna-neg')) {
+          scheduleAutoSave(() => saveDnaNow({ auto: true, rerender: el.id === 'mDnaUser' || el.id === 'mDnaName' }), 0);
         }
       }
     });
@@ -1632,26 +1670,26 @@
       if (!el || !state.data) return;
       if (state.cgTab === 'control') {
         if (el.id === 'mProb' || el.id === 'mMax' || el.id === 'mNsfwCount' || el.id === 'mMinChars' || el.id === 'mConsStr') {
-          scheduleAutoSave(() => saveControlNow(), 450);
+          scheduleAutoSave(() => saveControlNow(), 300);
         }
         return;
       }
       if (state.cgTab === 'connect') {
         if (el.id === 'mNaiBaseUrl' || el.id === 'mNaiProxy' || el.id === 'mNaiDefSteps' || el.id === 'mNaiDefScale') {
-          scheduleAutoSave(() => saveNaiConfigNow(), 450);
+          scheduleAutoSave(() => saveNaiConfigNow(), 300);
         }
         return;
       }
       if (state.cgTab === 'presets') {
         if (el.id === 'mNsfwExtra' || el.id === 'mAppendix') {
-          scheduleAutoSave(() => savePresetsNow(), 450);
+          scheduleAutoSave(() => savePresetsNow(), 300);
         }
         return;
       }
       if (state.cgTab === 'dna' && !state.creatingChar) {
         if (el.id === 'mDnaName' || el.id === 'mDnaAlias' || el.id === 'mDnaPers'
           || el.hasAttribute('data-dna-subj') || el.hasAttribute('data-dna-neg')) {
-          scheduleAutoSave(() => saveDnaNow({ auto: true }), 450);
+          scheduleAutoSave(() => saveDnaNow({ auto: true }), 300);
         }
       }
     });
@@ -1712,11 +1750,13 @@
           return;
         }
         if (t.id === 'mProbeNai') {
+          flushAutoSave();
+          await saveQueue;
           state.probeState = { loading: true };
           renderDrawer();
           const res = await sendBridgeAction('probeNai', {
-            baseUrl: q('mNaiBaseUrl')?.value.trim() || '',
-            proxy: q('mNaiProxy')?.value.trim() || '',
+            baseUrl: q('mNaiBaseUrl')?.value.trim() || state.data?.nai?.baseUrl || '',
+            proxy: q('mNaiProxy')?.value.trim() || state.data?.nai?.proxy || '',
           });
           state.probeState = { loading: false, ...res };
           renderDrawer();
@@ -1746,9 +1786,10 @@
           showToast('已删除 Key');
           return;
         }
-        if (t.dataset.dnaFilter) { state.dnaFilter = t.dataset.dnaFilter; state.creatingChar = false; renderDrawer(); return; }
-        if (t.dataset.dnaSaveScope) { state.dnaEditScope = t.dataset.dnaSaveScope; renderDrawer(); return; }
+        if (t.dataset.dnaFilter) { flushAutoSave(); state.dnaFilter = t.dataset.dnaFilter; state.creatingChar = false; renderDrawer(); return; }
+        if (t.dataset.dnaSaveScope) { flushAutoSave(); state.dnaEditScope = t.dataset.dnaSaveScope; renderDrawer(); return; }
         if (t.dataset.pickChar) {
+          flushAutoSave();
           state.creatingChar = false;
           state.selectedChar = t.dataset.pickChar;
           state.selectedCharScope = t.dataset.pickCharScope || 'card';
@@ -1757,6 +1798,7 @@
           return;
         }
         if (t.id === 'mNewChar') {
+          flushAutoSave();
           state.creatingChar = true;
           state.selectedChar = '';
           state.dnaEditScope = state.dnaFilter === 'global' ? 'global' : 'card';
