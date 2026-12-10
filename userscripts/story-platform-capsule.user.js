@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.7
+// @version      0.1.8
 // @description  Antigravity 手机/网页端「故事月台」浮层：复刻原版 IGS 无描边平面 UI，支持跟随鼠尾草皮肤台或自选皮肤、无端口 NAI 连接与查额度、全局/本卡双层角色与衣柜管理。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -295,8 +295,9 @@
     menu.innerHTML = SKIN_ITEMS.map((item) => {
       const active = item.id === pref;
       const sw = item.id === 'auto' ? liveTheme.accent : CREAM_THEMES[item.id].accent;
+      const liveShort = (SKIN_ITEMS.find((x) => x.id === liveId) || SKIN_ITEMS[1]).short;
       const sub = item.id === 'auto'
-        ? `当前 ${SKIN_NAME_MAP[liveId] || '鼠尾草'}`
+        ? `${liveShort}${active ? ' ✓' : ''}`
         : (active ? '✓' : '');
       return `
         <button type="button" class="igs-skin-option ${active ? 'is-active' : ''}" data-pick-skin="${esc(item.id)}">
@@ -560,9 +561,9 @@
               <label class="igs-settings-field"><span>网络代理（留空直连）</span><input id="mNaiProxy" value="${esc(nai.proxy || '')}" placeholder="auto 或 http://127.0.0.1:7890"/></label>
               <label class="igs-settings-field"><span>响应解码</span><select id="mNaiDecode">${[['auto', '自动识别'], ['json', 'JSON'], ['zip', 'ZIP']].map(([v, label]) => `<option value="${v}" ${(nai.decode || 'auto') === v ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
             </div>
-            <div class="igs-stats-hero-actions">
+            <div class="igs-settings-row">
+              <span class="igs-source-filter-note">不消耗 Anlas，即时检测线路与余额</span>
               <button id="mProbeNai" class="igs-settings-action" type="button">${probe?.loading ? '探测中…' : '测连通与查额度'}</button>
-              <button id="mSaveNaiCfg" class="igs-settings-action is-active" type="button">保存连接与参数</button>
             </div>
             ${probe && !probe.loading ? `
               <div class="igs-settings-result ${probe.ok ? '' : 'is-error'}">
@@ -583,7 +584,10 @@
               <label class="igs-settings-field"><span>引导强度（1~20）</span><input id="mNaiDefScale" type="number" step="0.5" min="1" max="20" value="${Number(nai.defaultScale ?? 5)}"/></label>
             </div>
             ${igsSwitchHtml('mNaiQuality', nai.qualityToggle !== false, '自动附加官方质量词')}
-            <div class="igs-source-filter-note">步数、引导、采样器与模型保存后对剧情 CG 立即生效。</div>
+            <div class="igs-settings-row">
+              <span class="igs-source-filter-note">修改上方连接或参数后点此保存</span>
+              <button id="mSaveNaiCfg" class="igs-settings-action is-active" type="button">保存连接与参数</button>
+            </div>
           </div>
 
           <div class="igs-source-filter">
@@ -659,20 +663,17 @@
         <div class="igs-settings-grid">
           <div class="igs-source-filter">
             <div class="igs-source-filter-head">
-              <div class="igs-source-filter-title">角色外貌（本卡 ${Object.keys(cardDna).length} · 全局 ${Object.keys(globalDna).length}）</div>
+              <div class="igs-source-filter-title">角色外貌</div>
               <div class="igs-text-links">
                 <button id="mNewChar" class="igs-review-link is-primary" type="button">新建</button>
                 <span>·</span>
-                <button id="mImportIgs" class="igs-review-link" type="button">导入酒馆资料</button>
+                <button id="mImportIgs" class="igs-review-link" type="button">导入</button>
               </div>
             </div>
-            <div class="igs-settings-row">
-              <div class="igs-segmented">
-                <button class="igs-segmented-btn ${filter === 'all' ? 'is-active' : ''}" data-dna-filter="all" type="button">全部</button>
-                <button class="igs-segmented-btn ${filter === 'card' ? 'is-active' : ''}" data-dna-filter="card" type="button">本卡</button>
-                <button class="igs-segmented-btn ${filter === 'global' ? 'is-active' : ''}" data-dna-filter="global" type="button">全局</button>
-              </div>
-              <span class="igs-source-filter-note">本卡同名覆盖全局</span>
+            <div class="igs-segmented">
+              <button class="igs-segmented-btn ${filter === 'all' ? 'is-active' : ''}" data-dna-filter="all" type="button">全部</button>
+              <button class="igs-segmented-btn ${filter === 'card' ? 'is-active' : ''}" data-dna-filter="card" type="button">本卡</button>
+              <button class="igs-segmented-btn ${filter === 'global' ? 'is-active' : ''}" data-dna-filter="global" type="button">全局</button>
             </div>
             <div class="igs-trait-row">
               ${entries.map((item) => {
@@ -684,13 +685,17 @@
           </div>
           <div class="igs-source-filter">
             <div class="igs-source-filter-head">
-              <div class="igs-source-filter-title">${curKey ? `${esc(curKey)}<span class="igs-scope-tag">${curScope === 'global' ? '全局角色' : '本卡角色'}</span>` : '新增角色'}</div>
+              <div class="igs-source-filter-title">${curKey ? `${esc(curKey)}<span class="igs-scope-tag">${curScope === 'global' ? '全局' : '本卡'}</span>` : '新增角色'}</div>
               ${curKey ? `
                 <div class="igs-text-links">
                   <button id="mMoveCharScope" class="igs-review-link is-primary" data-from-scope="${esc(curScope)}" data-to-scope="${curScope === 'global' ? 'card' : 'global'}" type="button">${curScope === 'global' ? '移入本卡' : '设为全局'}</button>
                   <span>·</span>
                   <button id="mDelChar" class="igs-review-link" style="color:var(--igs-settings-danger);" data-del-scope="${esc(curScope)}" type="button">删除</button>
-                </div>` : ''}
+                </div>` : `
+                <div class="igs-segmented">
+                  <button class="igs-segmented-btn ${saveScope === 'card' ? 'is-active' : ''}" data-dna-save-scope="card" type="button">本卡</button>
+                  <button class="igs-segmented-btn ${saveScope === 'global' ? 'is-active' : ''}" data-dna-save-scope="global" type="button">全局</button>
+                </div>`}
             </div>
             <div class="igs-source-filter-grid">
               <label class="igs-settings-field"><span>角色名</span><input id="mDnaName" value="${esc(curKey)}" placeholder="如：林见微"/></label>
@@ -708,13 +713,7 @@
               </div>
             `).join('')}
             <div class="igs-settings-row">
-              <div class="igs-inline-actions">
-                <span class="igs-source-filter-note">存入</span>
-                <div class="igs-segmented">
-                  <button class="igs-segmented-btn ${saveScope === 'card' ? 'is-active' : ''}" data-dna-save-scope="card" type="button">本卡</button>
-                  <button class="igs-segmented-btn ${saveScope === 'global' ? 'is-active' : ''}" data-dna-save-scope="global" type="button">全局</button>
-                </div>
-              </div>
+              <span class="igs-source-filter-note">${curKey ? (curScope === 'global' ? '跨卡通用角色' : '同卡所有周目共用') : ''}</span>
               <button id="mSaveDna" class="igs-settings-action is-active" type="button">保存角色外貌</button>
             </div>
           </div>
@@ -787,7 +786,13 @@
               </div>` : '<div class="igs-source-filter-note">当前范围暂无固定衣装</div>'}
           </div>
           <div class="igs-source-filter">
-            <div class="igs-source-filter-title">新增 / 修改衣装</div>
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">新增 / 修改衣装</div>
+              <div class="igs-segmented">
+                <button class="igs-segmented-btn ${saveScope === 'card' ? 'is-active' : ''}" data-outfit-save-scope="card" type="button">本卡</button>
+                <button class="igs-segmented-btn ${saveScope === 'global' ? 'is-active' : ''}" data-outfit-save-scope="global" type="button">全局</button>
+              </div>
+            </div>
             <div class="igs-source-filter-grid">
               <label class="igs-settings-field"><span>所属角色</span><input id="mOwChar" value="${esc(curChar)}"/></label>
               <label class="igs-settings-field"><span>衣装名</span><input id="mOwName"/></label>
@@ -796,13 +801,7 @@
             <label class="igs-settings-field"><span>半身衣装标签（可选）</span><textarea id="mOwHalf" rows="2"></textarea></label>
             ${igsSwitchHtml('mOwDef', false, '设为默认穿着')}
             <div class="igs-settings-row">
-              <div class="igs-inline-actions">
-                <span class="igs-source-filter-note">存入</span>
-                <div class="igs-segmented">
-                  <button class="igs-segmented-btn ${saveScope === 'card' ? 'is-active' : ''}" data-outfit-save-scope="card" type="button">本卡</button>
-                  <button class="igs-segmented-btn ${saveScope === 'global' ? 'is-active' : ''}" data-outfit-save-scope="global" type="button">全局</button>
-                </div>
-              </div>
+              <span></span>
               <button id="mSaveOutfit" class="igs-settings-action is-active" type="button">保存衣装</button>
             </div>
           </div>
@@ -925,8 +924,8 @@
         .igs-page-tab.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
         .igs-settings-grid { display:flex; flex-direction:column; gap:12px; }
         .igs-source-filter { padding:14px 15px; border:0; border-radius:6px; background:var(--igs-settings-surface); display:flex; flex-direction:column; gap:11px; }
-        .igs-source-filter-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-        .igs-source-filter-title { font-size:13px; font-weight:600; letter-spacing:.04em; color:var(--igs-settings-ink); }
+        .igs-source-filter-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 8px; }
+        .igs-source-filter-title { font-size:13px; font-weight:600; letter-spacing:.04em; color:var(--igs-settings-ink); white-space:nowrap; }
         .igs-source-filter-note { font-size:11.5px; color:var(--igs-settings-ink-4); word-break:break-word; }
         .igs-source-filter-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px 12px; align-items:end; }
         @media (max-width:400px) { .igs-source-filter-grid.is-wide { grid-template-columns:1fr; } }
@@ -935,8 +934,8 @@
         .igs-settings-action.is-danger { color:var(--igs-settings-danger); }
         .igs-stats-hero-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
         .igs-settings-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-        .igs-text-links { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--igs-settings-ink-3); }
-        .igs-review-link { border:0; background:transparent; padding:2px 6px; border-radius:4px; color:var(--igs-settings-ink-3); font:inherit; font-size:12px; cursor:pointer; }
+        .igs-text-links { display:inline-flex; align-items:center; flex-shrink:0; gap:4px; font-size:12px; color:var(--igs-settings-ink-3); white-space:nowrap; }
+        .igs-review-link { border:0; background:transparent; padding:2px 6px; border-radius:4px; color:var(--igs-settings-ink-3); font:inherit; font-size:12px; white-space:nowrap; flex-shrink:0; cursor:pointer; }
         .igs-review-link.is-primary { color:var(--igs-settings-accent); font-weight:600; }
         .igs-segmented { height:32px; display:inline-grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; padding:3px; border:0; background:var(--igs-settings-field); border-radius:6px; }
         .igs-segmented-btn { height:26px; padding:0 9px; border:0; border-radius:4px; background:transparent; color:var(--igs-settings-ink-3); font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap; }
@@ -964,11 +963,11 @@
         .igs-trait-chip { height:28px; padding:0 11px; border:0; border-radius:4px; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); font:inherit; font-size:12px; cursor:pointer; }
         .igs-trait-chip.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); font-weight:600; }
         .igs-edit-card { display:flex; flex-direction:column; border:0; border-radius:4px; background:var(--igs-settings-field); padding:2px 12px; }
-        .igs-edit-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:9px 0; border-bottom:1px solid var(--igs-settings-line); }
+        .igs-edit-row { display:flex; flex-direction:column; align-items:stretch; gap:8px; padding:10px 0; border-bottom:1px solid var(--igs-settings-line); }
         .igs-edit-row:last-child { border-bottom:0; }
-        .igs-edit-main { display:flex; flex-direction:column; gap:2px; min-width:0; font-size:12px; color:var(--igs-settings-ink-3); }
+        .igs-edit-main { display:flex; flex-direction:column; gap:3px; min-width:0; font-size:12px; line-height:1.5; color:var(--igs-settings-ink-3); word-break:break-word; }
         .igs-edit-main > b { font-size:12.5px; color:var(--igs-settings-ink); }
-        .igs-edit-ops { display:flex; gap:6px; flex-shrink:0; }
+        .igs-edit-ops { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; flex-shrink:0; }
         .igs-edit-card .igs-settings-action { height:28px; padding:0 10px; background:var(--igs-settings-raised); }
         .igs-image-cg-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
         .igs-image-cg-tile { display:flex; flex-direction:column; gap:5px; font-size:11.5px; }
@@ -983,8 +982,8 @@
         .igs-skin-wrap { position:relative; flex-shrink:0; }
         .igs-skin-btn { width:30px; height:30px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:6px; background:var(--igs-settings-field); cursor:pointer; }
         .igs-skin-dot { width:10px; height:10px; border-radius:50%; background:var(--igs-settings-accent); }
-        .igs-skin-menu { position:absolute; top:34px; right:0; z-index:60; width:176px; padding:4px; border:0; border-radius:6px; background:var(--igs-settings-panel); display:flex; flex-direction:column; gap:2px; }
-        .igs-skin-option { width:100%; border:0; background:transparent; color:var(--igs-settings-ink-2); border-radius:4px; padding:7px 9px; display:flex; align-items:center; gap:8px; font:inherit; font-size:12px; text-align:left; cursor:pointer; }
+        .igs-skin-menu { position:absolute; top:34px; right:0; z-index:60; width:196px; padding:4px; border:0; border-radius:6px; background:var(--igs-settings-panel); display:flex; flex-direction:column; gap:2px; }
+        .igs-skin-option { width:100%; border:0; background:transparent; color:var(--igs-settings-ink-2); border-radius:4px; padding:7px 10px; display:flex; align-items:center; gap:8px; font:inherit; font-size:12px; text-align:left; white-space:nowrap; cursor:pointer; }
         .igs-skin-option.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
         .igs-skin-option-sub { margin-left:auto; font-size:10.5px; color:var(--igs-settings-ink-4); font-weight:400; }
         .igs-skin-swatch { width:10px; height:10px; border-radius:50%; flex-shrink:0; }
@@ -1007,7 +1006,7 @@
               <span class="igs-settings-title">故事月台</span>
             </button>
             <div style="flex:1;"></div>
-            <select id="spSaveSel" class="sp-head-sel" style="width:auto;max-width:118px;height:30px;padding:0 8px;font-size:12px;"></select>
+            <select id="spSaveSel" class="sp-head-sel" style="flex:0 1 124px;min-width:68px;max-width:124px;height:30px;padding:0 8px;font-size:12px;"></select>
             <div class="igs-skin-wrap">
               <button id="spSkinBtn" class="igs-skin-btn" type="button" title="切换皮肤"><span id="spSkinDot" class="igs-skin-dot"></span></button>
               <div id="spSkinMenu" class="igs-skin-menu" hidden></div>
@@ -1264,7 +1263,7 @@
         if (t.id === 'mSaveDna') {
           const key = q('mDnaName')?.value.trim();
           if (!key) return showToast('请填写角色名');
-          const targetScope = state.dnaEditScope || 'card';
+          const targetScope = state.creatingChar ? (state.dnaEditScope || 'card') : (state.selectedCharScope || 'card');
           const views = {};
           for (const v of ['full_body', 'half_body', 'portrait']) {
             views[v] = {
