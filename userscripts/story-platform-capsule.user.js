@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         故事月台胶囊（月台）
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.1.5
-// @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：复刻原版 IGS 无描边平面 UI 并与鼠尾草皮肤台实时联动，平行控制剧情 CG 与预留语音（TTS）模块。
+// @version      0.1.6
+// @description  Antigravity 手机/网页端「故事月台」油猴浮层，挂接底部「月台」胶囊按钮：复刻原版 IGS 无描边平面 UI，支持跟随鼠尾草皮肤台或自选皮肤、无端口 NAI 连接与查额度、全局/本卡双层角色与衣柜管理。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
 // @downloadURL  https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -76,21 +76,64 @@
     },
   };
 
+  const SKIN_STORAGE_KEY = 'story_platform_skin_pref_v1';
+  const SKIN_ITEMS = [
+    { id: 'auto', name: '跟随皮肤台', short: '自动' },
+    { id: 'sage', name: '燕麦鼠尾草', short: '鼠尾草' },
+    { id: 'paperbook', name: '纸书黄页', short: '纸书' },
+    { id: 'utopia', name: '少女乌托邦', short: '乌托邦' },
+    { id: 'parchment', name: '羊皮手记', short: '羊皮' },
+    { id: 'night', name: '雾夜冷灰', short: '雾夜' },
+    { id: 'tavern', name: '烛火酒馆', short: '烛火' },
+  ];
+  const SKIN_NAME_MAP = Object.fromEntries(SKIN_ITEMS.map((x) => [x.id, x.name]));
+
+  function readSavedSkin() {
+    try {
+      if (typeof GM_getValue === 'function') {
+        const v = GM_getValue(SKIN_STORAGE_KEY, '');
+        if (v && SKIN_NAME_MAP[v]) return v;
+      }
+    } catch { /* ignore */ }
+    try {
+      const v = localStorage.getItem(SKIN_STORAGE_KEY);
+      if (v && SKIN_NAME_MAP[v]) return v;
+    } catch { /* ignore */ }
+    return 'auto';
+  }
+
+  function writeSavedSkin(id) {
+    try { if (typeof GM_setValue === 'function') GM_setValue(SKIN_STORAGE_KEY, id); } catch { /* ignore */ }
+    try { localStorage.setItem(SKIN_STORAGE_KEY, id); } catch { /* ignore */ }
+  }
+
   const state = {
     bridgeWin: null,
     qrDockActive: false,
     qrDockWin: null,
     open: false,
     navOpen: false,
+    skinMenuOpen: false,
+    skinPref: readSavedSkin(),
+    skinPrefLocked: readSavedSkin() !== 'auto',
+    activeSkinId: 'sage',
+    liveCreamThemeId: '',
+    lastLiveCream: null,
     module: 'cg',
     cgTab: 'control',
     scope: 'save',
     data: null,
+    dnaFilter: 'all',
     selectedChar: '',
+    selectedCharScope: 'card',
+    dnaEditScope: 'card',
+    creatingChar: false,
+    wardrobeFilter: 'all',
     selectedWardrobeChar: '',
+    outfitEditScope: 'card',
+    probeState: null,
     openFolds: { cg: true, nsfwCg: false, waitCg: false },
     imgCache: new Map(),
-    themeSynced: false,
     tokens: { ...CREAM_THEMES.sage },
   };
 
@@ -212,17 +255,49 @@
     for (const [k, v] of Object.entries(map)) if (v) host.style.setProperty(k, v);
   }
 
-  function syncCreamMessage(msg) {
+  function requestCreamTheme() {
+    const req = { type: 'agy-cream-theme-request', app: 'story-platform-capsule', origin: location.origin };
+    try { window.postMessage(req, '*'); } catch { /* ignore */ }
+    postToChildFrames(req);
+  }
+
+  function renderSkinControl() {
+    if (!shadowRoot) return;
+    const btnDot = shadowRoot.getElementById('spSkinDot');
+    const menu = shadowRoot.getElementById('spSkinMenu');
+    const pref = state.skinPref || 'auto';
+    const liveId = state.liveCreamThemeId || state.data?.activeCreamTheme || 'sage';
+    const liveTheme = CREAM_THEMES[liveId] || CREAM_THEMES.sage;
+    const shownTheme = pref !== 'auto' && CREAM_THEMES[pref] ? CREAM_THEMES[pref] : liveTheme;
+    if (btnDot) btnDot.style.background = shownTheme.accent;
+    if (!menu) return;
+    menu.innerHTML = SKIN_ITEMS.map((item) => {
+      const active = item.id === pref;
+      const sw = item.id === 'auto' ? liveTheme.accent : CREAM_THEMES[item.id].accent;
+      const sub = item.id === 'auto'
+        ? `当前 ${SKIN_NAME_MAP[liveId] || '鼠尾草'}`
+        : (active ? '✓' : '');
+      return `
+        <button type="button" class="igs-skin-option ${active ? 'is-active' : ''}" data-pick-skin="${esc(item.id)}">
+          <span class="igs-skin-swatch" style="background:${esc(sw)}"></span>
+          <span>${esc(item.name)}</span>
+          ${sub ? `<span class="igs-skin-option-sub">${esc(sub)}</span>` : ''}
+        </button>
+      `;
+    }).join('');
+  }
+
+  function applyCreamTokensDirectly(msg) {
     const id = msg.themeId || msg.theme?.id || msg.prefs?.theme || '';
     if (id && CREAM_THEMES[id]) {
-      state.themeSynced = true;
+      state.liveCreamThemeId = id;
+      state.activeSkinId = id;
       state.tokens = { ...CREAM_THEMES[id] };
       applyThemeVars();
       return;
     }
     const t = msg.theme || msg.palette;
     if (!t || typeof t !== 'object') return;
-    state.themeSynced = true;
     const isDark = t.mode === 'dark';
     state.tokens = {
       ...state.tokens,
@@ -245,6 +320,47 @@
       knob: isDark ? '#ECF0F6' : '#FDFBF6',
     };
     applyThemeVars();
+  }
+
+  function applyEffectiveSkin() {
+    const pref = state.skinPref || 'auto';
+    if (pref !== 'auto' && CREAM_THEMES[pref]) {
+      state.activeSkinId = pref;
+      state.tokens = { ...CREAM_THEMES[pref] };
+      applyThemeVars();
+    } else if (state.lastLiveCream) {
+      applyCreamTokensDirectly(state.lastLiveCream);
+    } else {
+      const fallback = state.data?.activeCreamTheme || state.liveCreamThemeId || 'sage';
+      const id = CREAM_THEMES[fallback] ? fallback : 'sage';
+      state.activeSkinId = id;
+      state.tokens = { ...CREAM_THEMES[id] };
+      applyThemeVars();
+    }
+    renderSkinControl();
+  }
+
+  function syncCreamMessage(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    state.lastLiveCream = msg;
+    const id = msg.themeId || msg.theme?.id || msg.prefs?.theme || '';
+    if (id && CREAM_THEMES[id]) state.liveCreamThemeId = id;
+    if ((state.skinPref || 'auto') === 'auto') applyEffectiveSkin();
+    else renderSkinControl();
+  }
+
+  async function setSkinPref(skinId, { persist = true } = {}) {
+    const next = SKIN_NAME_MAP[skinId] ? skinId : 'auto';
+    state.skinPref = next;
+    state.skinPrefLocked = true;
+    writeSavedSkin(next);
+    applyEffectiveSkin();
+    if (persist && state.bridgeWin) {
+      try {
+        await sendBridgeAction('setUiPrefs', { skin: next });
+        state.bridgeWin.postMessage({ type: 'story-platform-skin-change', skin: next }, '*');
+      } catch { /* ignore */ }
+    }
   }
 
   function setNavOpen(open) {
@@ -348,7 +464,10 @@
           </div>
 
           <div class="igs-source-filter">
-            <div class="igs-source-filter-title">画师与模型</div>
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">画师与模型</div>
+              <button class="igs-review-link is-primary" data-jump-tab="connect" type="button">连接与参数设置</button>
+            </div>
             <label class="igs-settings-field"><span>全局画师串</span><select id="mGlobalArtist">${artistOptionsHtml(d.nai?.artists, '', d.nai?.defaultArtistId, '不使用画师串')}</select></label>
             ${igsSwitchHtml('mPart', cfg.partitionEnabled, '分区画师串与模型')}
             ${kinds.map(([k, title]) => {
@@ -389,40 +508,173 @@
       `;
     }
 
-    if (state.cgTab === 'dna') {
-      const dnaMap = d.assets?.characterDna || {};
-      const keys = Object.keys(dnaMap);
-      if (!state.selectedChar && keys.length) state.selectedChar = keys[0];
-      const curKey = state.selectedChar;
-      const cur = curKey ? dnaMap[curKey] || {} : {};
-      const views = cur.views || {};
+    if (state.cgTab === 'connect') {
+      const nai = d.nai || {};
+      const keys = Array.isArray(nai.keys) ? nai.keys : [];
+      const samplers = Array.isArray(d.samplers) && d.samplers.length
+        ? d.samplers
+        : (Array.isArray(nai.samplers) ? nai.samplers : ['k_euler_ancestral', 'k_euler', 'k_dpmpp_2s_ancestral', 'k_dpmpp_2m_sde', 'k_dpmpp_2m', 'k_dpmpp_sde']);
+      const probe = state.probeState;
+      const keySummary = keys.length
+        ? `Key 池 ${keys.filter((k) => k.enabled !== false).length}/${keys.length} 可用`
+        : (nai.hasToken ? `单 Key（${nai.tokenMask || '已配置'}）` : '尚未配置 Key');
       return `
         <div class="igs-settings-grid">
           <div class="igs-source-filter">
             <div class="igs-source-filter-head">
-              <div class="igs-source-filter-title">角色外貌（${keys.length}）</div>
+              <div class="igs-source-filter-title">NovelAI 接口与连通</div>
+              <span class="igs-source-filter-note">${esc(keySummary)}</span>
+            </div>
+            <label class="igs-settings-field">
+              <span class="igs-field-head-row">
+                <span>接口地址</span>
+                <button id="mFillOfficialUrl" class="igs-review-link is-primary" type="button">填入官方地址</button>
+              </span>
+              <input id="mNaiBaseUrl" value="${esc(nai.baseUrl || 'https://image.novelai.net')}" placeholder="https://image.novelai.net"/>
+            </label>
+            <div class="igs-source-filter-grid is-wide">
+              <label class="igs-settings-field"><span>网络代理（留空直连）</span><input id="mNaiProxy" value="${esc(nai.proxy || '')}" placeholder="auto 或 http://127.0.0.1:7890"/></label>
+              <label class="igs-settings-field"><span>响应解码</span><select id="mNaiDecode">${[['auto', '自动识别'], ['json', 'JSON'], ['zip', 'ZIP']].map(([v, label]) => `<option value="${v}" ${(nai.decode || 'auto') === v ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+            </div>
+            <div class="igs-stats-hero-actions">
+              <button id="mProbeNai" class="igs-settings-action" type="button">${probe?.loading ? '探测中…' : '测连通与查额度'}</button>
+              <button id="mSaveNaiCfg" class="igs-settings-action is-active" type="button">保存连接与参数</button>
+            </div>
+            ${probe && !probe.loading ? `
+              <div class="igs-settings-result ${probe.ok ? '' : 'is-error'}">
+                <div class="igs-settings-result-main">${esc(probe.summary || (probe.ok ? '连接正常' : '连接失败'))}</div>
+                ${probe.detail ? `<div>${esc(probe.detail)}</div>` : ''}
+                ${probe.host ? `<div class="igs-source-filter-note">目标主机：${esc(probe.host)}${probe.latencyMs ? ` · ${probe.latencyMs}ms` : ''}</div>` : ''}
+              </div>` : ''}
+          </div>
+
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-title">默认生图参数</div>
+            <div class="igs-source-filter-grid is-wide">
+              <label class="igs-settings-field"><span>默认模型</span><select id="mNaiDefModel">${(d.models || []).map((m) => `<option value="${esc(m)}" ${nai.defaultModel === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+              <label class="igs-settings-field"><span>默认采样器</span><select id="mNaiDefSampler">${samplers.map((s) => `<option value="${esc(s)}" ${(nai.defaultSampler || 'k_euler_ancestral') === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+            </div>
+            <div class="igs-source-filter-grid">
+              <label class="igs-settings-field"><span>默认步数（1~50）</span><input id="mNaiDefSteps" type="number" min="1" max="50" value="${Number(nai.defaultSteps ?? 28)}"/></label>
+              <label class="igs-settings-field"><span>引导强度（1~20）</span><input id="mNaiDefScale" type="number" step="0.5" min="1" max="20" value="${Number(nai.defaultScale ?? 5)}"/></label>
+            </div>
+            ${igsSwitchHtml('mNaiQuality', nai.qualityToggle !== false, '自动附加官方质量词')}
+            <div class="igs-source-filter-note">步数、引导、采样器与模型保存后对剧情 CG 立即生效。</div>
+          </div>
+
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">API Key 池（${keys.length}）</div>
+              <span class="igs-source-filter-note">${nai.hasToken && !keys.length ? `单 Key：${esc(nai.tokenMask)}` : '多 Key 自动轮询'}</span>
+            </div>
+            ${keys.length ? `
+              <div class="igs-edit-card">
+                ${keys.map((k) => `
+                  <div class="igs-edit-row">
+                    <div class="igs-edit-main">
+                      <b>${esc(k.label || '未命名')}<span class="igs-scope-tag">${k.enabled === false ? '已停用' : '启用中'}</span></b>
+                      <span>${esc(k.mask || '')}</span>
+                    </div>
+                    <div class="igs-edit-ops">
+                      <button class="igs-settings-action" data-key-toggle="${esc(k.id)}" data-key-enabled="${k.enabled === false ? '1' : '0'}" type="button">${k.enabled === false ? '启用' : '停用'}</button>
+                      <button class="igs-settings-action is-danger" data-key-del="${esc(k.id)}" type="button">删除</button>
+                    </div>
+                  </div>`).join('')}
+              </div>` : `<div class="igs-source-filter-note">${nai.hasToken ? '当前仅单 Key，下方可添加更多 Key。' : '尚未添加 Key，请在下方粘贴 API Token。'}</div>`}
+            <div class="igs-source-filter-grid is-wide">
+              <label class="igs-settings-field"><span>Key 备注</span><input id="mNewKeyLabel" placeholder="如：主力账号"/></label>
+              <label class="igs-settings-field"><span>API Token</span><input id="mNewKeyToken" type="password" autocomplete="off" placeholder="pst-..."/></label>
+            </div>
+            <div class="igs-settings-row">
+              <span class="igs-source-filter-note">仅存于本机插件目录</span>
+              <button id="mAddKey" class="igs-settings-action is-active" type="button">添加 Key</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state.cgTab === 'dna') {
+      const filter = state.dnaFilter || 'all';
+      const globalDna = d.globalAssets?.characterDna || {};
+      const cardDna = d.cardAssets?.characterDna || {};
+      const entries = [];
+      if (filter === 'card') {
+        for (const key of Object.keys(cardDna)) {
+          entries.push({ key, scope: 'card', both: Boolean(globalDna[key]), entry: cardDna[key], aliases: d.cardAssets?.characterAliases?.[key] || [], isUser: d.cardAssets?.userCharacter === key || d.assets?.userCharacter === key });
+        }
+      } else if (filter === 'global') {
+        for (const key of Object.keys(globalDna)) {
+          entries.push({ key, scope: 'global', both: Boolean(cardDna[key]), entry: globalDna[key], aliases: d.globalAssets?.characterAliases?.[key] || [], isUser: d.globalAssets?.userCharacter === key });
+        }
+      } else {
+        for (const key of Array.from(new Set([...Object.keys(cardDna), ...Object.keys(globalDna)]))) {
+          const inCard = Boolean(cardDna[key]);
+          const scope = inCard ? 'card' : 'global';
+          const src = inCard ? d.cardAssets : d.globalAssets;
+          entries.push({ key, scope, both: inCard && Boolean(globalDna[key]), entry: src?.characterDna?.[key] || {}, aliases: src?.characterAliases?.[key] || [], isUser: d.assets?.userCharacter === key });
+        }
+      }
+      const matched = entries.find((x) => x.key === state.selectedChar && (filter === 'all' || x.scope === state.selectedCharScope));
+      if (!state.creatingChar && (!state.selectedChar || !matched)) {
+        if (entries.length) {
+          state.selectedChar = entries[0].key;
+          state.selectedCharScope = entries[0].scope;
+          state.dnaEditScope = entries[0].scope;
+        } else {
+          state.selectedChar = '';
+        }
+      }
+      const activeItem = entries.find((x) => x.key === state.selectedChar && x.scope === state.selectedCharScope) || entries.find((x) => x.key === state.selectedChar) || null;
+      const curKey = activeItem ? activeItem.key : '';
+      const curScope = activeItem ? activeItem.scope : (state.dnaEditScope || (filter === 'global' ? 'global' : 'card'));
+      const cur = activeItem?.entry || {};
+      const views = cur.views || {};
+      const saveScope = state.dnaEditScope || curScope;
+      return `
+        <div class="igs-settings-grid">
+          <div class="igs-source-filter">
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">角色外貌（本卡 ${Object.keys(cardDna).length} · 全局 ${Object.keys(globalDna).length}）</div>
               <div class="igs-text-links">
                 <button id="mNewChar" class="igs-review-link is-primary" type="button">新建</button>
                 <span>·</span>
                 <button id="mImportIgs" class="igs-review-link" type="button">导入酒馆资料</button>
               </div>
             </div>
+            <div class="igs-settings-row">
+              <div class="igs-segmented">
+                <button class="igs-segmented-btn ${filter === 'all' ? 'is-active' : ''}" data-dna-filter="all" type="button">全部</button>
+                <button class="igs-segmented-btn ${filter === 'card' ? 'is-active' : ''}" data-dna-filter="card" type="button">本卡</button>
+                <button class="igs-segmented-btn ${filter === 'global' ? 'is-active' : ''}" data-dna-filter="global" type="button">全局</button>
+              </div>
+              <span class="igs-source-filter-note">本卡同名覆盖全局</span>
+            </div>
             <div class="igs-trait-row">
-              ${keys.map((k) => `<button class="igs-trait-chip ${k === curKey ? 'is-active' : ''}" data-pick-char="${esc(k)}" type="button">${esc(k)}${d.assets?.userCharacter === k ? ' · 主角' : ''}</button>`).join('') || '<span class="igs-source-filter-note">暂无已建档角色</span>'}
+              ${entries.map((item) => {
+                const isActive = item.key === curKey && item.scope === curScope;
+                const tag = item.both && filter === 'all' ? '本卡覆盖' : (item.scope === 'global' ? '全局' : '本卡');
+                return `<button class="igs-trait-chip ${isActive ? 'is-active' : ''}" data-pick-char="${esc(item.key)}" data-pick-char-scope="${esc(item.scope)}" type="button">${esc(item.key)}${item.isUser ? ' · 主角' : ''}<span class="igs-scope-tag">${tag}</span></button>`;
+              }).join('') || '<span class="igs-source-filter-note">当前范围暂无角色外貌</span>'}
             </div>
           </div>
           <div class="igs-source-filter">
             <div class="igs-source-filter-head">
-              <div class="igs-source-filter-title">${curKey ? esc(curKey) : '新增角色'}</div>
-              ${curKey ? `<button id="mDelChar" class="igs-review-link" style="color:var(--igs-settings-danger);" type="button">删除</button>` : ''}
+              <div class="igs-source-filter-title">${curKey ? `${esc(curKey)}<span class="igs-scope-tag">${curScope === 'global' ? '全局角色' : '本卡角色'}</span>` : '新增角色'}</div>
+              ${curKey ? `
+                <div class="igs-text-links">
+                  <button id="mMoveCharScope" class="igs-review-link is-primary" data-from-scope="${esc(curScope)}" data-to-scope="${curScope === 'global' ? 'card' : 'global'}" type="button">${curScope === 'global' ? '移入本卡' : '设为全局'}</button>
+                  <span>·</span>
+                  <button id="mDelChar" class="igs-review-link" style="color:var(--igs-settings-danger);" data-del-scope="${esc(curScope)}" type="button">删除</button>
+                </div>` : ''}
             </div>
             <div class="igs-source-filter-grid">
               <label class="igs-settings-field"><span>角色名</span><input id="mDnaName" value="${esc(curKey)}" placeholder="如：林见微"/></label>
-              <label class="igs-settings-field"><span>别名</span><input id="mDnaAlias" value="${esc((d.assets?.characterAliases?.[curKey] || []).join(', '))}"/></label>
+              <label class="igs-settings-field"><span>别名</span><input id="mDnaAlias" value="${esc((activeItem?.aliases || []).join(', '))}"/></label>
             </div>
             <div class="igs-source-filter-grid is-wide">
               <label class="igs-settings-field"><span>稳定性格</span><input id="mDnaPers" value="${esc(cur.personality || '')}"/></label>
-              ${igsSwitchHtml('mDnaUser', d.assets?.userCharacter === curKey && Boolean(curKey), '设为主角')}
+              ${igsSwitchHtml('mDnaUser', Boolean(activeItem?.isUser), '设为主角')}
             </div>
             ${[['full_body', '全身外貌'], ['half_body', '半身外貌'], ['portrait', '头像外貌']].map(([v, lbl]) => `
               <div class="igs-settings-field">
@@ -432,7 +684,13 @@
               </div>
             `).join('')}
             <div class="igs-settings-row">
-              <span class="igs-source-filter-note">同卡所有周目自动共用</span>
+              <div class="igs-inline-actions">
+                <span class="igs-source-filter-note">存入</span>
+                <div class="igs-segmented">
+                  <button class="igs-segmented-btn ${saveScope === 'card' ? 'is-active' : ''}" data-dna-save-scope="card" type="button">本卡</button>
+                  <button class="igs-segmented-btn ${saveScope === 'global' ? 'is-active' : ''}" data-dna-save-scope="global" type="button">全局</button>
+                </div>
+              </div>
               <button id="mSaveDna" class="igs-settings-action is-active" type="button">保存角色外貌</button>
             </div>
           </div>
@@ -441,11 +699,30 @@
     }
 
     if (state.cgTab === 'wardrobe') {
+      const filter = state.wardrobeFilter || 'all';
       const pending = (d.candidates || []).filter((c) => c.status === 'pending');
-      const charKeys = Array.from(new Set([...Object.keys(d.assets?.characterDna || {}), ...Object.keys(d.assets?.characterOutfits || {})]));
+      const charKeys = Array.from(new Set([
+        ...Object.keys(d.cardAssets?.characterDna || {}),
+        ...Object.keys(d.globalAssets?.characterDna || {}),
+        ...Object.keys(d.cardAssets?.characterOutfits || {}),
+        ...Object.keys(d.globalAssets?.characterOutfits || {}),
+      ]));
       if (!state.selectedWardrobeChar && charKeys.length) state.selectedWardrobeChar = charKeys[0];
       const curChar = state.selectedWardrobeChar;
-      const outfits = Object.values((curChar && d.assets?.characterOutfits?.[curChar]) || {});
+      const cardMap = (curChar && d.cardAssets?.characterOutfits?.[curChar]) || {};
+      const globalMap = (curChar && d.globalAssets?.characterOutfits?.[curChar]) || {};
+      const outfits = [];
+      if (filter === 'card') {
+        for (const o of Object.values(cardMap)) outfits.push({ ...o, _scope: 'card' });
+      } else if (filter === 'global') {
+        for (const o of Object.values(globalMap)) outfits.push({ ...o, _scope: 'global' });
+      } else {
+        for (const name of Array.from(new Set([...Object.keys(cardMap), ...Object.keys(globalMap)]))) {
+          if (cardMap[name]) outfits.push({ ...cardMap[name], _scope: 'card' });
+          else if (globalMap[name]) outfits.push({ ...globalMap[name], _scope: 'global' });
+        }
+      }
+      const saveScope = state.outfitEditScope || (filter === 'global' ? 'global' : 'card');
       return `
         <div class="igs-settings-grid">
           ${pending.length ? `
@@ -463,19 +740,27 @@
               </div>
             </div>` : ''}
           <div class="igs-source-filter">
-            <div class="igs-source-filter-title">衣柜提示词</div>
+            <div class="igs-source-filter-head">
+              <div class="igs-source-filter-title">衣柜提示词</div>
+              <div class="igs-segmented">
+                <button class="igs-segmented-btn ${filter === 'all' ? 'is-active' : ''}" data-wardrobe-filter="all" type="button">全部</button>
+                <button class="igs-segmented-btn ${filter === 'card' ? 'is-active' : ''}" data-wardrobe-filter="card" type="button">本卡</button>
+                <button class="igs-segmented-btn ${filter === 'global' ? 'is-active' : ''}" data-wardrobe-filter="global" type="button">全局</button>
+              </div>
+            </div>
             <div class="igs-trait-row">${charKeys.map((k) => `<button class="igs-trait-chip ${k === curChar ? 'is-active' : ''}" data-pick-w="${esc(k)}" type="button">${esc(k)}</button>`).join('')}</div>
             ${outfits.length ? `
               <div class="igs-edit-card">
                 ${outfits.map((o) => `
                   <div class="igs-edit-row">
-                    <div class="igs-edit-main"><b>${esc(o.name)}${o.isDefault ? '（默认）' : ''}</b><span>${esc(o.description || '')}</span></div>
+                    <div class="igs-edit-main"><b>${esc(o.name)}${o.isDefault ? '（默认）' : ''}<span class="igs-scope-tag">${o._scope === 'global' ? '全局' : '本卡'}</span></b><span>${esc(o.description || '')}</span></div>
                     <div class="igs-edit-ops">
-                      <button class="igs-settings-action" data-edit-o="${esc(o.name)}" type="button">编辑</button>
-                      <button class="igs-settings-action is-danger" data-del-o="${esc(o.name)}" type="button">删除</button>
+                      <button class="igs-settings-action" data-move-o="${esc(o.name)}" data-from-scope="${esc(o._scope)}" data-to-scope="${o._scope === 'global' ? 'card' : 'global'}" type="button">${o._scope === 'global' ? '移入本卡' : '设为全局'}</button>
+                      <button class="igs-settings-action" data-edit-o="${esc(o.name)}" data-edit-scope="${esc(o._scope)}" type="button">编辑</button>
+                      <button class="igs-settings-action is-danger" data-del-o="${esc(o.name)}" data-del-scope="${esc(o._scope)}" type="button">删除</button>
                     </div>
                   </div>`).join('')}
-              </div>` : '<div class="igs-source-filter-note">暂无固定衣装</div>'}
+              </div>` : '<div class="igs-source-filter-note">当前范围暂无固定衣装</div>'}
           </div>
           <div class="igs-source-filter">
             <div class="igs-source-filter-title">新增 / 修改衣装</div>
@@ -487,7 +772,13 @@
             <label class="igs-settings-field"><span>半身衣装标签（可选）</span><textarea id="mOwHalf" rows="2"></textarea></label>
             ${igsSwitchHtml('mOwDef', false, '设为默认穿着')}
             <div class="igs-settings-row">
-              <span></span>
+              <div class="igs-inline-actions">
+                <span class="igs-source-filter-note">存入</span>
+                <div class="igs-segmented">
+                  <button class="igs-segmented-btn ${saveScope === 'card' ? 'is-active' : ''}" data-outfit-save-scope="card" type="button">本卡</button>
+                  <button class="igs-segmented-btn ${saveScope === 'global' ? 'is-active' : ''}" data-outfit-save-scope="global" type="button">全局</button>
+                </div>
+              </div>
               <button id="mSaveOutfit" class="igs-settings-action is-active" type="button">保存衣装</button>
             </div>
           </div>
@@ -554,10 +845,10 @@
 
   function renderDrawer() {
     if (!shadowRoot) return;
-    if (state.data?.activeCreamTheme && CREAM_THEMES[state.data.activeCreamTheme] && !state.themeSynced) {
-      state.tokens = { ...CREAM_THEMES[state.data.activeCreamTheme] };
-      applyThemeVars();
+    if (state.data?.uiPrefs?.skin && !state.skinPrefLocked && SKIN_NAME_MAP[state.data.uiPrefs.skin]) {
+      state.skinPref = state.data.uiPrefs.skin;
     }
+    applyEffectiveSkin();
     const sel = shadowRoot.getElementById('spSaveSel');
     if (sel && state.data) {
       sel.innerHTML = (state.data.saves || []).map((s) => `<option value="${esc(s.saveName)}" ${s.saveName === state.data.activeSave ? 'selected' : ''}>${esc(s.saveName)}</option>`).join('') || '<option value="">无周目</option>';
@@ -667,6 +958,22 @@
         .igs-image-log-list { display:flex; flex-direction:column; gap:3px; max-height:280px; overflow:auto; padding:8px; border:0; border-radius:6px; background:var(--igs-settings-field); font-family:ui-monospace,Consolas,monospace; font-size:11.5px; }
         .igs-image-log-item { padding:4px 6px; color:var(--igs-settings-ink-2); }
         .igs-image-log-time { font-size:10.5px; color:var(--igs-settings-ink-4); }
+        .igs-skin-wrap { position:relative; flex-shrink:0; }
+        .igs-skin-btn { width:30px; height:30px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:0; border-radius:6px; background:var(--igs-settings-field); cursor:pointer; }
+        .igs-skin-dot { width:10px; height:10px; border-radius:50%; background:var(--igs-settings-accent); }
+        .igs-skin-menu { position:absolute; top:34px; right:0; z-index:60; width:176px; padding:4px; border:0; border-radius:6px; background:var(--igs-settings-panel); display:flex; flex-direction:column; gap:2px; }
+        .igs-skin-option { width:100%; border:0; background:transparent; color:var(--igs-settings-ink-2); border-radius:4px; padding:7px 9px; display:flex; align-items:center; gap:8px; font:inherit; font-size:12px; text-align:left; cursor:pointer; }
+        .igs-skin-option.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
+        .igs-skin-option-sub { margin-left:auto; font-size:10.5px; color:var(--igs-settings-ink-4); font-weight:400; }
+        .igs-skin-swatch { width:10px; height:10px; border-radius:50%; flex-shrink:0; }
+        .igs-settings-result { padding:10px 12px; border:0; border-radius:6px; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); font-size:12px; line-height:1.55; display:flex; flex-direction:column; gap:3px; }
+        .igs-settings-result.is-error { color:var(--igs-settings-danger); }
+        .igs-settings-result-main { font-weight:600; color:var(--igs-settings-ink); }
+        .igs-settings-result.is-error .igs-settings-result-main { color:var(--igs-settings-danger); }
+        .igs-scope-tag { display:inline-flex; align-items:center; height:18px; padding:0 6px; border-radius:4px; background:var(--igs-settings-highlight); color:var(--igs-settings-ink-3); font-size:10.5px; font-weight:500; margin-left:5px; vertical-align:middle; }
+        .igs-trait-chip.is-active .igs-scope-tag { background:rgba(255,255,255,.22); color:var(--igs-settings-on-accent); }
+        .igs-field-head-row { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+        .igs-inline-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
         .sp-toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:var(--igs-settings-ink); color:var(--igs-settings-shell-bg); padding:7px 14px; border-radius:6px; font-size:12px; z-index:2147483200; }
       </style>
       <button id="spFab" class="sp-fab" hidden type="button">月台</button>
@@ -679,7 +986,11 @@
               <span id="spModBadge" class="igs-cat-pill">剧情 CG</span>
             </button>
             <div style="flex:1;"></div>
-            <select id="spSaveSel" class="sp-head-sel" style="width:auto;max-width:138px;height:30px;padding:0 8px;font-size:12px;"></select>
+            <select id="spSaveSel" class="sp-head-sel" style="width:auto;max-width:118px;height:30px;padding:0 8px;font-size:12px;"></select>
+            <div class="igs-skin-wrap">
+              <button id="spSkinBtn" class="igs-skin-btn" type="button" title="切换皮肤"><span id="spSkinDot" class="igs-skin-dot"></span></button>
+              <div id="spSkinMenu" class="igs-skin-menu" hidden></div>
+            </div>
             <button id="spClose" class="igs-settings-close" type="button" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
           </div>
           <div class="igs-settings-main">
@@ -692,6 +1003,7 @@
             <div class="igs-settings-content">
               <div id="spSubNav" class="igs-page-tabs">
                 <button class="igs-page-tab is-active" data-tab="control" type="button">生图</button>
+                <button class="igs-page-tab" data-tab="connect" type="button">连接</button>
                 <button class="igs-page-tab" data-tab="dna" type="button">角色</button>
                 <button class="igs-page-tab" data-tab="wardrobe" type="button">衣柜</button>
                 <button class="igs-page-tab" data-tab="gallery" type="button">CG库</button>
@@ -717,6 +1029,26 @@
     shadowRoot.getElementById('spNavBtn').addEventListener('click', () => setNavOpen(!state.navOpen));
     shadowRoot.getElementById('spTitleBtn').addEventListener('click', () => setNavOpen(!state.navOpen));
     shadowRoot.getElementById('spNavMask').addEventListener('click', () => setNavOpen(false));
+
+    shadowRoot.getElementById('spSkinBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.skinMenuOpen = !state.skinMenuOpen;
+      shadowRoot.getElementById('spSkinMenu').hidden = !state.skinMenuOpen;
+    });
+    shadowRoot.getElementById('spSkinMenu').addEventListener('click', async (e) => {
+      const opt = e.target.closest('[data-pick-skin]');
+      if (!opt) return;
+      state.skinMenuOpen = false;
+      shadowRoot.getElementById('spSkinMenu').hidden = true;
+      await setSkinPref(opt.dataset.pickSkin);
+      showToast(opt.dataset.pickSkin === 'auto' ? '已设为跟随皮肤台' : `已切换皮肤：${SKIN_NAME_MAP[opt.dataset.pickSkin]}`);
+    });
+    shadowRoot.getElementById('spSheet').addEventListener('click', (e) => {
+      if (state.skinMenuOpen && !e.target.closest('.igs-skin-wrap')) {
+        state.skinMenuOpen = false;
+        shadowRoot.getElementById('spSkinMenu').hidden = true;
+      }
+    });
 
     shadowRoot.getElementById('spSaveSel').addEventListener('change', async (e) => {
       try {
@@ -821,12 +1153,97 @@
           showToast('已保存');
           return;
         }
-        if (t.dataset.pickChar) { state.selectedChar = t.dataset.pickChar; renderDrawer(); return; }
-        if (t.id === 'mNewChar') { state.selectedChar = ''; renderDrawer(); return; }
+        if (t.dataset.jumpTab) { state.cgTab = t.dataset.jumpTab; renderDrawer(); return; }
+        if (t.id === 'mFillOfficialUrl') {
+          const inp = q('mNaiBaseUrl');
+          if (inp) inp.value = 'https://image.novelai.net';
+          showToast('已填入官方地址，点击保存生效');
+          return;
+        }
+        if (t.id === 'mSaveNaiCfg') {
+          const patch = {
+            baseUrl: q('mNaiBaseUrl')?.value.trim() || 'https://image.novelai.net',
+            proxy: q('mNaiProxy')?.value.trim() || '',
+            decode: q('mNaiDecode')?.value || 'auto',
+            defaultModel: q('mNaiDefModel')?.value || '',
+            defaultSampler: q('mNaiDefSampler')?.value || 'k_euler_ancestral',
+            defaultSteps: Number(q('mNaiDefSteps')?.value ?? 28),
+            defaultScale: Number(q('mNaiDefScale')?.value ?? 5),
+            qualityToggle: Boolean(q('mNaiQuality')?.checked),
+          };
+          const res = await sendBridgeAction('saveNaiConfig', { saveName, patch });
+          state.data = res;
+          renderDrawer();
+          showToast(res.naiSaveResult?.refreshed ? '连接设置已保存并热刷新' : '连接设置已保存');
+          return;
+        }
+        if (t.id === 'mProbeNai') {
+          state.probeState = { loading: true };
+          renderDrawer();
+          const res = await sendBridgeAction('probeNai', {
+            baseUrl: q('mNaiBaseUrl')?.value.trim() || '',
+            proxy: q('mNaiProxy')?.value.trim() || '',
+          });
+          state.probeState = { loading: false, ...res };
+          renderDrawer();
+          showToast(res?.ok ? '连通正常' : '连接异常');
+          return;
+        }
+        if (t.id === 'mAddKey') {
+          const token = q('mNewKeyToken')?.value.trim() || '';
+          const label = q('mNewKeyLabel')?.value.trim() || '';
+          if (!token) return showToast('请先粘贴 API Token');
+          const res = await sendBridgeAction('manageNaiKey', { saveName, action: 'add', label, token });
+          state.data = res;
+          renderDrawer();
+          showToast(res.keyResult?.message || '已添加 Key');
+          return;
+        }
+        if (t.dataset.keyToggle) {
+          const enabled = t.dataset.keyEnabled === '1';
+          state.data = await sendBridgeAction('manageNaiKey', { saveName, action: 'toggle', id: t.dataset.keyToggle, enabled });
+          renderDrawer();
+          showToast(enabled ? '已启用' : '已停用');
+          return;
+        }
+        if (t.dataset.keyDel) {
+          state.data = await sendBridgeAction('manageNaiKey', { saveName, action: 'delete', id: t.dataset.keyDel });
+          renderDrawer();
+          showToast('已删除 Key');
+          return;
+        }
+        if (t.dataset.dnaFilter) { state.dnaFilter = t.dataset.dnaFilter; state.creatingChar = false; renderDrawer(); return; }
+        if (t.dataset.dnaSaveScope) { state.dnaEditScope = t.dataset.dnaSaveScope; renderDrawer(); return; }
+        if (t.dataset.pickChar) {
+          state.creatingChar = false;
+          state.selectedChar = t.dataset.pickChar;
+          state.selectedCharScope = t.dataset.pickCharScope || 'card';
+          state.dnaEditScope = state.selectedCharScope;
+          renderDrawer();
+          return;
+        }
+        if (t.id === 'mNewChar') {
+          state.creatingChar = true;
+          state.selectedChar = '';
+          state.dnaEditScope = state.dnaFilter === 'global' ? 'global' : 'card';
+          renderDrawer();
+          return;
+        }
         if (t.id === 'mImportIgs') { shadowRoot.getElementById('spFile').click(); return; }
+        if (t.id === 'mMoveCharScope' && state.selectedChar) {
+          const fromScope = t.dataset.fromScope || state.selectedCharScope || 'card';
+          const toScope = t.dataset.toScope || (fromScope === 'global' ? 'card' : 'global');
+          state.data = await sendBridgeAction('moveDnaScope', { saveName, characterKey: state.selectedChar, fromScope, toScope });
+          state.selectedCharScope = toScope;
+          state.dnaEditScope = toScope;
+          renderDrawer();
+          showToast(toScope === 'global' ? '已设为全局角色' : '已移入本卡角色');
+          return;
+        }
         if (t.id === 'mSaveDna') {
           const key = q('mDnaName')?.value.trim();
           if (!key) return showToast('请填写角色名');
+          const targetScope = state.dnaEditScope || 'card';
           const views = {};
           for (const v of ['full_body', 'half_body', 'portrait']) {
             views[v] = {
@@ -838,23 +1255,54 @@
           state.data = await sendBridgeAction('saveDna', {
             saveName,
             characterKey: key,
+            scope: targetScope,
             payload: { views, aliases, personality: q('mDnaPers')?.value.trim() || '', isUserCharacter: Boolean(q('mDnaUser')?.checked) },
           });
+          state.creatingChar = false;
           state.selectedChar = key;
+          state.selectedCharScope = targetScope;
           renderDrawer();
-          showToast('已保存角色外貌');
+          showToast(targetScope === 'global' ? '已保存至全局角色' : '已保存至本卡角色');
           return;
         }
         if (t.id === 'mDelChar' && state.selectedChar) {
-          state.data = await sendBridgeAction('deleteDna', { saveName, characterKey: state.selectedChar });
+          const delScope = t.dataset.delScope || state.selectedCharScope || 'card';
+          state.data = await sendBridgeAction('deleteDna', { saveName, characterKey: state.selectedChar, scope: delScope });
           state.selectedChar = '';
+          state.creatingChar = false;
           renderDrawer();
           showToast('已删除');
           return;
         }
+        if (t.dataset.wardrobeFilter) {
+          state.wardrobeFilter = t.dataset.wardrobeFilter;
+          state.outfitEditScope = state.wardrobeFilter === 'global' ? 'global' : 'card';
+          renderDrawer();
+          return;
+        }
+        if (t.dataset.outfitSaveScope) { state.outfitEditScope = t.dataset.outfitSaveScope; renderDrawer(); return; }
         if (t.dataset.pickW) { state.selectedWardrobeChar = t.dataset.pickW; renderDrawer(); return; }
+        if (t.dataset.moveO) {
+          const fromScope = t.dataset.fromScope || 'card';
+          const toScope = t.dataset.toScope || (fromScope === 'global' ? 'card' : 'global');
+          state.data = await sendBridgeAction('moveOutfitScope', {
+            saveName,
+            characterKey: state.selectedWardrobeChar,
+            outfitName: t.dataset.moveO,
+            fromScope,
+            toScope,
+          });
+          renderDrawer();
+          showToast(toScope === 'global' ? '已设为全局衣装' : '已移入本卡衣装');
+          return;
+        }
         if (t.dataset.editO) {
-          const o = state.data?.assets?.characterOutfits?.[state.selectedWardrobeChar]?.[t.dataset.editO];
+          const editScope = t.dataset.editScope || 'card';
+          const src = editScope === 'global' ? state.data?.globalAssets : state.data?.cardAssets;
+          const o = src?.characterOutfits?.[state.selectedWardrobeChar]?.[t.dataset.editO]
+            || state.data?.assets?.characterOutfits?.[state.selectedWardrobeChar]?.[t.dataset.editO];
+          state.outfitEditScope = editScope;
+          renderDrawer();
           if (o) {
             q('mOwChar').value = state.selectedWardrobeChar;
             q('mOwName').value = o.name || '';
@@ -865,7 +1313,8 @@
           return;
         }
         if (t.dataset.delO) {
-          state.data = await sendBridgeAction('deleteOutfit', { saveName, characterKey: state.selectedWardrobeChar, outfitName: t.dataset.delO });
+          const delScope = t.dataset.delScope || 'card';
+          state.data = await sendBridgeAction('deleteOutfit', { saveName, characterKey: state.selectedWardrobeChar, outfitName: t.dataset.delO, scope: delScope });
           renderDrawer();
           showToast('已删除衣装');
           return;
@@ -874,14 +1323,16 @@
           const charKey = q('mOwChar')?.value.trim();
           const name = q('mOwName')?.value.trim();
           if (!charKey || !name) return showToast('请填写角色和衣装名');
+          const targetScope = state.outfitEditScope || 'card';
           state.data = await sendBridgeAction('saveOutfit', {
             saveName,
             characterKey: charKey,
+            scope: targetScope,
             outfit: { name, description: q('mOwDesc')?.value.trim() || '', descriptionHalfBody: q('mOwHalf')?.value.trim() || '', isDefault: Boolean(q('mOwDef')?.checked) },
           });
           state.selectedWardrobeChar = charKey;
           renderDrawer();
-          showToast('已保存衣装');
+          showToast(targetScope === 'global' ? '已保存至全局衣柜' : '已保存至本卡衣柜');
           return;
         }
         if (t.dataset.candAdopt || t.dataset.candDiscard) {
@@ -938,6 +1389,14 @@
       syncCreamMessage(d);
       return;
     }
+    if (d.type === 'agy-cream-theme-ping') {
+      try { event.source?.postMessage({ type: 'agy-cream-theme-pong', app: 'story-platform-capsule', themeId: state.activeSkinId, skinPref: state.skinPref }, '*'); } catch { /* ignore */ }
+      return;
+    }
+    if (d.type === 'story-platform-skin-change' && d.skin) {
+      setSkinPref(d.skin, { persist: false });
+      return;
+    }
     if (d.type === 'story-platform-bridge-hello') {
       if (event.source && event.source !== window) state.bridgeWin = event.source;
       try {
@@ -966,15 +1425,20 @@
   });
 
   mountUi();
+  if (window.__AGY_CREAM_LATEST__) syncCreamMessage(window.__AGY_CREAM_LATEST__);
+  applyEffectiveSkin();
+  requestCreamTheme();
   registerWithQrDock();
   queryQrDockStatus();
   pingBridge();
   setTimeout(() => {
+    requestCreamTheme();
     registerWithQrDock();
     queryQrDockStatus();
     if (!state.bridgeWin) pingBridge();
   }, 500);
   setTimeout(() => {
+    requestCreamTheme();
     registerWithQrDock();
     if (!state.bridgeWin) pingBridge();
   }, 1500);
