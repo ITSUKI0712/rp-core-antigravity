@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.9
+// @version      0.2.10
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -111,6 +111,47 @@
     svg.setAttribute('stroke-linecap', 'round');
     const path = document.createElementNS(ns, 'path');
     path.setAttribute('d', 'M6 6l12 12M18 6L6 18');
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function makeSearchSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    const circle = document.createElementNS(ns, 'circle');
+    circle.setAttribute('cx', '7.2');
+    circle.setAttribute('cy', '7.2');
+    circle.setAttribute('r', '4.6');
+    circle.setAttribute('stroke', 'currentColor');
+    circle.setAttribute('stroke-width', '1.5');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M10.8 10.8L13.8 13.8');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.5');
+    path.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(circle);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function makePlusSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M8 3.2V12.8M3.2 8H12.8');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.8');
+    path.setAttribute('stroke-linecap', 'round');
     svg.appendChild(path);
     return svg;
   }
@@ -276,7 +317,10 @@
     selectedCharScope: 'card',
     dnaEditScope: 'card',
     creatingChar: false,
-    wardrobeFilter: 'all',
+    wardrobeFilter: 'card',
+    wardrobeSearchOpen: false,
+    wardrobeSearch: '',
+    creatingOutfit: false,
     outfitEditScope: 'card',
     editingOutfit: null,
     probeState: null,
@@ -1100,31 +1144,42 @@
       );
     }
 
-    if (state.cgTab === 'wardrobe') {
-      const filter = state.wardrobeFilter || 'all';
-      const pending = (d.candidates || []).filter((c) => c.status === 'pending');
-      const cardMap = d.cardAssets?.wardrobe || {};
-      const globalMap = d.globalAssets?.wardrobe || {};
-      const toRow = (name, entry, scope, both = false) => ({
-        name: String(entry?.name || name).trim(),
-        prompt: String(entry?.prompt ?? entry?.description ?? '').trim(),
-        promptHalfBody: String(entry?.promptHalfBody ?? entry?.descriptionHalfBody ?? '').trim(),
-        _scope: scope,
-        _both: both,
-      });
+    function renderWardrobeWallNode(d) {
+      const filter = state.wardrobeFilter === 'global' ? 'global' : 'card';
+      const srcMap = (filter === 'global' ? d.globalAssets?.wardrobe : d.cardAssets?.wardrobe) || {};
+      const q = String(state.wardrobeSearch || '').trim().toLowerCase();
       const outfits = [];
-      if (filter === 'card') {
-        for (const [name, entry] of Object.entries(cardMap)) outfits.push(toRow(name, entry, 'card', Boolean(globalMap[name])));
-      } else if (filter === 'global') {
-        for (const [name, entry] of Object.entries(globalMap)) outfits.push(toRow(name, entry, 'global', Boolean(cardMap[name])));
-      } else {
-        for (const name of Array.from(new Set([...Object.keys(cardMap), ...Object.keys(globalMap)]))) {
-          if (cardMap[name]) outfits.push(toRow(name, cardMap[name], 'card', Boolean(globalMap[name])));
-          else if (globalMap[name]) outfits.push(toRow(name, globalMap[name], 'global', false));
-        }
+      for (const [name, entry] of Object.entries(srcMap)) {
+        const row = {
+          name: String(entry?.name || name).trim(),
+          prompt: String(entry?.prompt ?? entry?.description ?? '').trim(),
+          promptHalfBody: String(entry?.promptHalfBody ?? entry?.descriptionHalfBody ?? '').trim(),
+          _scope: filter,
+        };
+        if (q && !row.name.toLowerCase().includes(q) && !row.prompt.toLowerCase().includes(q)) continue;
+        outfits.push(row);
       }
-      const saveScope = state.outfitEditScope || (filter === 'global' ? 'global' : 'card');
+      const activeName = state.editingOutfit && state.editingOutfit.origScope === filter && !state.creatingOutfit
+        ? state.editingOutfit.origName
+        : '';
+      if (!outfits.length) {
+        return h('div', { className: 'igs-source-filter-note' }, q ? '没有匹配的衣装' : '暂无衣装，点右上角 + 添加');
+      }
+      return h('div', { className: 'igs-wardrobe-wall' }, outfits.map((o) => h('button', {
+        className: `igs-wardrobe-chip${o.name === activeName ? ' is-active' : ''}`,
+        'data-pick-o': o.name,
+        'data-pick-scope': o._scope,
+        type: 'button',
+      }, o.name)));
+    }
+
+    if (state.cgTab === 'wardrobe') {
+      const filter = state.wardrobeFilter === 'global' ? 'global' : 'card';
+      const pending = (d.candidates || []).filter((c) => c.status === 'pending');
+      const saveScope = state.outfitEditScope === 'global' ? 'global' : 'card';
       const editing = state.editingOutfit;
+      const creating = Boolean(state.creatingOutfit);
+
       return h('div', { className: 'igs-settings-grid' },
         pending.length ? h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-title' }, `待确认服装词（${pending.length}）`),
@@ -1142,56 +1197,36 @@
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
             h('div', { className: 'igs-source-filter-title' }, '衣柜提示词'),
-            h('div', { className: 'igs-segmented' },
-              [['all', '全部'], ['card', '本卡'], ['global', '全局']].map(([v, lbl]) => h('button', { className: `igs-segmented-btn${filter === v ? ' is-active' : ''}`, 'data-wardrobe-filter': v, type: 'button' }, lbl)),
+            h('div', { className: 'igs-wardrobe-head-ops' },
+              h('div', { className: 'igs-segmented' },
+                [['card', '本卡'], ['global', '全局']].map(([v, lbl]) => h('button', {
+                  className: `igs-segmented-btn${filter === v ? ' is-active' : ''}`,
+                  'data-wardrobe-filter': v,
+                  type: 'button',
+                }, lbl)),
+              ),
+              h('button', {
+                id: 'mToggleWardrobeSearch',
+                className: `igs-icon-btn${state.wardrobeSearchOpen ? ' is-active' : ''}`,
+                type: 'button',
+                title: '搜索衣装',
+                'aria-label': '搜索衣装',
+              }, makeSearchSvg()),
+              h('button', {
+                id: 'mToggleAddOutfit',
+                className: `igs-icon-btn${creating ? ' is-active' : ''}`,
+                type: 'button',
+                title: '新增衣装',
+                'aria-label': '新增衣装',
+              }, makePlusSvg()),
             ),
           ),
-          outfits.length
-            ? h('div', { className: 'igs-edit-card' }, outfits.map((o) => {
-                const isEditing = Boolean(
-                  editing
-                  && editing.origName === o.name
-                  && editing.origScope === o._scope,
-                );
-                if (isEditing) {
-                  return h('div', { className: 'igs-edit-row is-editing' },
-                    h('div', { className: 'igs-inline-editor' },
-                      h('div', { className: 'igs-source-filter-head' },
-                        h('div', { className: 'igs-source-filter-title' }, '编辑衣装'),
-                        h('div', { className: 'igs-segmented' },
-                          h('button', { className: `igs-segmented-btn${editing.scope === 'card' ? ' is-active' : ''}`, 'data-inline-outfit-scope': 'card', type: 'button' }, '本卡'),
-                          h('button', { className: `igs-segmented-btn${editing.scope === 'global' ? ' is-active' : ''}`, 'data-inline-outfit-scope': 'global', type: 'button' }, '全局'),
-                        ),
-                      ),
-                      h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名称'), h('input', { id: 'mEditOwName', value: editing.name || '' })),
-                      h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mEditOwDesc', rows: 3, value: editing.description || '' })),
-                      h('label', { className: 'igs-settings-field' }, h('span', null, '半身衣装'), h('textarea', { id: 'mEditOwHalf', rows: 2, value: editing.descriptionHalfBody || '' })),
-                      h('div', { className: 'igs-settings-row' },
-                        h('span'),
-                        h('div', { className: 'igs-inline-actions' },
-                          h('button', { id: 'mCancelEditOutfit', className: 'igs-settings-action', type: 'button' }, '取消'),
-                          h('button', { id: 'mSaveEditOutfit', className: 'igs-settings-action is-active', type: 'button' }, '保存修改'),
-                        ),
-                      ),
-                    ),
-                  );
-                }
-                const scopeTag = o._both && filter === 'all' ? '本卡覆盖' : (o._scope === 'global' ? '全局' : '本卡');
-                return h('div', { className: 'igs-edit-row' },
-                  h('div', { className: 'igs-edit-main' },
-                    h('b', null, o.name, h('span', { className: 'igs-scope-tag' }, scopeTag)),
-                    h('span', null, o.prompt || ''),
-                  ),
-                  h('div', { className: 'igs-edit-ops' },
-                    h('button', { className: 'igs-settings-action', 'data-move-o': o.name, 'data-from-scope': o._scope, 'data-to-scope': o._scope === 'global' ? 'card' : 'global', type: 'button' }, o._scope === 'global' ? '移入本卡' : '设为全局'),
-                    h('button', { className: 'igs-settings-action', 'data-edit-o': o.name, 'data-edit-scope': o._scope, type: 'button' }, '编辑'),
-                    h('button', { className: 'igs-settings-action is-danger', 'data-del-o': o.name, 'data-del-scope': o._scope, type: 'button' }, '删除'),
-                  ),
-                );
-              }))
-            : h('div', { className: 'igs-source-filter-note' }, '暂无衣装'),
+          state.wardrobeSearchOpen
+            ? h('input', { id: 'mWardrobeSearch', className: 'igs-wardrobe-search', value: state.wardrobeSearch || '', placeholder: '输入衣装名筛选…' })
+            : null,
+          h('div', { id: 'mWardrobeChipWall' }, renderWardrobeWallNode(d)),
         ),
-        h('div', { className: 'igs-source-filter' },
+        creating ? h('div', { id: 'mWardrobeInlinePanel', className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
             h('div', { className: 'igs-source-filter-title' }, '新增衣装'),
             h('div', { className: 'igs-segmented' },
@@ -1200,13 +1235,47 @@
             ),
           ),
           h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名称'), h('input', { id: 'mOwName', placeholder: '冬日大衣' })),
-          h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mOwDesc', rows: 2 })),
+          h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mOwDesc', rows: 3 })),
           h('label', { className: 'igs-settings-field' }, h('span', null, '半身衣装'), h('textarea', { id: 'mOwHalf', rows: 2 })),
           h('div', { className: 'igs-settings-row' },
             h('span'),
-            h('button', { id: 'mSaveOutfit', className: 'igs-settings-action is-active', type: 'button' }, '添加衣装'),
+            h('div', { className: 'igs-inline-actions' },
+              h('button', { id: 'mCancelAddOutfit', className: 'igs-settings-action', type: 'button' }, '取消'),
+              h('button', { id: 'mSaveOutfit', className: 'igs-settings-action is-active', type: 'button' }, '添加衣装'),
+            ),
           ),
-        ),
+        ) : null,
+        !creating && editing ? h('div', { id: 'mWardrobeInlinePanel', className: 'igs-source-filter' },
+          h('div', { className: 'igs-source-filter-head' },
+            h('div', { className: 'igs-source-filter-title' }, editing.origName),
+            h('div', { className: 'igs-text-links' },
+              h('button', {
+                className: 'igs-review-link is-primary',
+                'data-move-o': editing.origName,
+                'data-from-scope': editing.origScope,
+                'data-to-scope': editing.origScope === 'global' ? 'card' : 'global',
+                type: 'button',
+              }, editing.origScope === 'global' ? '移入本卡' : '设为全局'),
+              h('span', null, '·'),
+              h('button', {
+                className: 'igs-review-link is-danger',
+                'data-del-o': editing.origName,
+                'data-del-scope': editing.origScope,
+                type: 'button',
+              }, '删除'),
+            ),
+          ),
+          h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名称'), h('input', { id: 'mEditOwName', value: editing.name || '' })),
+          h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mEditOwDesc', rows: 4, value: editing.description || '' })),
+          h('label', { className: 'igs-settings-field' }, h('span', null, '半身衣装'), h('textarea', { id: 'mEditOwHalf', rows: 2, value: editing.descriptionHalfBody || '' })),
+          h('div', { className: 'igs-settings-row' },
+            h('span'),
+            h('div', { className: 'igs-inline-actions' },
+              h('button', { id: 'mCancelEditOutfit', className: 'igs-settings-action', type: 'button' }, '收起'),
+              h('button', { id: 'mSaveEditOutfit', className: 'igs-settings-action is-active', type: 'button' }, '保存修改'),
+            ),
+          ),
+        ) : null,
       );
     }
 
@@ -1324,7 +1393,7 @@
         .igs-settings-nav-group { padding:8px 12px 4px; font-size:10.5px; color:var(--igs-settings-ink-4); }
         .igs-settings-nav-item { display:flex; align-items:center; justify-content:space-between; width:100%; border:0; background:transparent; color:var(--igs-settings-ink-3); padding:9px 12px; border-radius:4px; font:inherit; font-size:12.5px; text-align:left; cursor:pointer; }
         .igs-settings-nav-item.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
-        .igs-settings-content { flex:1; min-width:0; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:4px 14px 24px; }
+        .igs-settings-content { flex:1; min-width:0; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:4px 14px 48px; }
         .igs-page-tabs { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:2px; margin:0 0 12px; padding:3px; border:0; border-radius:999px; background:var(--igs-settings-field); }
         .igs-page-tab { height:28px; padding:0 4px; border:0; border-radius:999px; background:transparent; color:var(--igs-settings-ink-3); font:inherit; font-size:12px; text-align:center; white-space:nowrap; cursor:pointer; }
         .igs-page-tab.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
@@ -1344,6 +1413,15 @@
         .igs-text-links { display:inline-flex; align-items:center; flex-shrink:0; gap:4px; font-size:12px; color:var(--igs-settings-ink-3); white-space:nowrap; }
         .igs-review-link { border:0; background:transparent; padding:2px 6px; border-radius:4px; color:var(--igs-settings-ink-3); font:inherit; font-size:12px; white-space:nowrap; flex-shrink:0; cursor:pointer; }
         .igs-review-link.is-primary { color:var(--igs-settings-accent); font-weight:600; }
+        .igs-review-link.is-danger { color:var(--igs-settings-danger); }
+        .igs-wardrobe-head-ops { display:inline-flex; align-items:center; gap:6px; flex-shrink:0; }
+        .igs-icon-btn { width:30px; height:30px; padding:0; border:0; border-radius:999px; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); display:inline-flex; align-items:center; justify-content:center; cursor:pointer; flex-shrink:0; }
+        .igs-icon-btn.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); }
+        .igs-wardrobe-wall { display:flex; flex-wrap:wrap; gap:8px; }
+        .igs-wardrobe-chip { height:32px; padding:0 12px; border:0; border-radius:6px; background:var(--igs-settings-field); color:var(--igs-settings-ink); font:inherit; font-size:12.5px; font-weight:500; cursor:pointer; display:inline-flex; align-items:center; max-width:100%; }
+        .igs-wardrobe-chip.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); }
+        .igs-wardrobe-search { width:100%; border:0; outline:none; border-radius:6px; background:var(--igs-settings-field); color:var(--igs-settings-ink); font:inherit; font-size:12.5px; line-height:1.45; padding:8px 10px; }
+        .igs-wardrobe-search:focus { background:var(--igs-settings-raised); }
         .igs-segmented { height:32px; display:inline-grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:2px; padding:3px; border:0; background:var(--igs-settings-field); border-radius:999px; }
         .igs-segmented-btn { height:26px; padding:0 9px; border:0; border-radius:999px; background:transparent; color:var(--igs-settings-ink-3); font:inherit; font-size:11.5px; cursor:pointer; white-space:nowrap; }
         .igs-segmented-btn.is-active { background:var(--igs-settings-raised); color:var(--igs-settings-ink); font-weight:600; }
@@ -1590,6 +1668,7 @@
         await saveQueue;
         state.data = await sendBridgeAction('getState', { saveName: e.target.value });
         state.selectedChar = '';
+        state.creatingOutfit = false;
         state.editingOutfit = null;
         renderDrawer();
       } catch (err) { showToast(err.message); }
@@ -1756,6 +1835,42 @@
     });
 
     const spBody = shadowRoot.getElementById('spBody');
+    spBody.addEventListener('input', (e) => {
+      const el = e.target;
+      if (el?.id === 'mWardrobeSearch' && state.data) {
+        state.wardrobeSearch = el.value;
+        const wallWrap = shadowRoot.getElementById('mWardrobeChipWall');
+        if (wallWrap) {
+          const filter = state.wardrobeFilter === 'global' ? 'global' : 'card';
+          const srcMap = (filter === 'global' ? state.data.globalAssets?.wardrobe : state.data.cardAssets?.wardrobe) || {};
+          const qText = String(state.wardrobeSearch || '').trim().toLowerCase();
+          const outfits = [];
+          for (const [name, entry] of Object.entries(srcMap)) {
+            const row = {
+              name: String(entry?.name || name).trim(),
+              prompt: String(entry?.prompt ?? entry?.description ?? '').trim(),
+              _scope: filter,
+            };
+            if (qText && !row.name.toLowerCase().includes(qText) && !row.prompt.toLowerCase().includes(qText)) continue;
+            outfits.push(row);
+          }
+          const activeName = state.editingOutfit && state.editingOutfit.origScope === filter && !state.creatingOutfit
+            ? state.editingOutfit.origName
+            : '';
+          setNodeChildren(
+            wallWrap,
+            outfits.length
+              ? h('div', { className: 'igs-wardrobe-wall' }, outfits.map((o) => h('button', {
+                  className: `igs-wardrobe-chip${o.name === activeName ? ' is-active' : ''}`,
+                  'data-pick-o': o.name,
+                  'data-pick-scope': o._scope,
+                  type: 'button',
+                }, o.name)))
+              : h('div', { className: 'igs-source-filter-note' }, qText ? '没有匹配的衣装' : '暂无衣装，点右上角 + 添加'),
+          );
+        }
+      }
+    });
     spBody.addEventListener('toggle', (e) => {
       const det = e.target;
       if (det?.tagName === 'DETAILS' && det.dataset.fold) state.openFolds[det.dataset.fold] = det.open;
@@ -1961,47 +2076,93 @@
           return;
         }
         if (t.dataset.wardrobeFilter) {
-          state.wardrobeFilter = t.dataset.wardrobeFilter;
-          state.outfitEditScope = state.wardrobeFilter === 'global' ? 'global' : 'card';
-          state.editingOutfit = null;
+          const nextFilter = t.dataset.wardrobeFilter === 'global' ? 'global' : 'card';
+          state.wardrobeFilter = nextFilter;
+          state.outfitEditScope = nextFilter;
+          if (state.editingOutfit && state.editingOutfit.origScope !== nextFilter) {
+            state.editingOutfit = null;
+          }
           renderDrawer();
           return;
         }
-        if (t.dataset.outfitSaveScope) { state.outfitEditScope = t.dataset.outfitSaveScope; renderDrawer(); return; }
-        if (t.dataset.moveO) {
-          const fromScope = t.dataset.fromScope || 'card';
-          const toScope = t.dataset.toScope || (fromScope === 'global' ? 'card' : 'global');
-          state.editingOutfit = null;
-          state.data = await sendBridgeAction('moveOutfitScope', {
-            saveName,
-            outfitName: t.dataset.moveO,
-            fromScope,
-            toScope,
-          });
+        if (t.id === 'mToggleWardrobeSearch') {
+          state.wardrobeSearchOpen = !state.wardrobeSearchOpen;
+          if (!state.wardrobeSearchOpen) state.wardrobeSearch = '';
           renderDrawer();
-          showToast(toScope === 'global' ? '已设为全局衣装' : '已移入本卡衣装');
+          if (state.wardrobeSearchOpen) q('mWardrobeSearch')?.focus();
           return;
         }
-        if (t.dataset.editO) {
-          const editScope = t.dataset.editScope || 'card';
-          const src = editScope === 'global' ? state.data?.globalAssets : state.data?.cardAssets;
-          const o = src?.wardrobe?.[t.dataset.editO] || state.data?.assets?.wardrobe?.[t.dataset.editO];
+        if (t.id === 'mToggleAddOutfit') {
+          state.creatingOutfit = !state.creatingOutfit;
+          if (state.creatingOutfit) {
+            state.editingOutfit = null;
+            state.outfitEditScope = state.wardrobeFilter === 'global' ? 'global' : 'card';
+          }
+          renderDrawer();
+          if (state.creatingOutfit) {
+            q('mWardrobeInlinePanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            q('mOwName')?.focus();
+          }
+          return;
+        }
+        if (t.id === 'mCancelAddOutfit') {
+          state.creatingOutfit = false;
+          renderDrawer();
+          return;
+        }
+        if (t.dataset.pickO) {
+          const pickScope = t.dataset.pickScope === 'global' ? 'global' : 'card';
+          const pickName = t.dataset.pickO;
+          if (state.editingOutfit && state.editingOutfit.origName === pickName && state.editingOutfit.origScope === pickScope && !state.creatingOutfit) {
+            state.editingOutfit = null;
+            renderDrawer();
+            return;
+          }
+          const src = pickScope === 'global' ? state.data?.globalAssets : state.data?.cardAssets;
+          const o = src?.wardrobe?.[pickName] || state.data?.assets?.wardrobe?.[pickName];
           if (!o) return;
+          state.creatingOutfit = false;
           state.editingOutfit = {
-            origName: o.name || t.dataset.editO,
-            origScope: editScope,
-            name: o.name || t.dataset.editO,
-            scope: editScope,
+            origName: o.name || pickName,
+            origScope: pickScope,
+            name: o.name || pickName,
+            scope: pickScope,
             description: o.prompt ?? o.description ?? '',
             descriptionHalfBody: o.promptHalfBody ?? o.descriptionHalfBody ?? '',
           };
           renderDrawer();
+          q('mWardrobeInlinePanel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           return;
         }
-        if (t.dataset.inlineOutfitScope && state.editingOutfit) {
-          syncInlineOutfitDraftFromDom();
-          state.editingOutfit.scope = t.dataset.inlineOutfitScope;
+        if (t.dataset.outfitSaveScope) {
+          state.outfitEditScope = t.dataset.outfitSaveScope === 'global' ? 'global' : 'card';
           renderDrawer();
+          return;
+        }
+        if (t.dataset.moveO) {
+          const fromScope = t.dataset.fromScope === 'global' ? 'global' : 'card';
+          const toScope = t.dataset.toScope === 'global' ? 'global' : 'card';
+          const movedName = t.dataset.moveO;
+          state.data = await sendBridgeAction('moveOutfitScope', {
+            saveName,
+            outfitName: movedName,
+            fromScope,
+            toScope,
+          });
+          state.wardrobeFilter = toScope;
+          state.outfitEditScope = toScope;
+          const movedSrc = toScope === 'global' ? state.data?.globalAssets : state.data?.cardAssets;
+          const movedItem = movedSrc?.wardrobe?.[movedName];
+          state.editingOutfit = movedItem ? {
+            origName: movedItem.name || movedName,
+            origScope: toScope,
+            name: movedItem.name || movedName,
+            scope: toScope,
+            description: movedItem.prompt ?? movedItem.description ?? '',
+            descriptionHalfBody: movedItem.promptHalfBody ?? movedItem.descriptionHalfBody ?? '',
+          } : null;
+          renderDrawer();
+          showToast(toScope === 'global' ? '已设为全局衣装' : '已移入本卡衣装');
           return;
         }
         if (t.id === 'mCancelEditOutfit') {
@@ -2013,7 +2174,7 @@
           const orig = state.editingOutfit;
           const name = q('mEditOwName')?.value.trim() || '';
           if (!name) return showToast('请填写衣装名');
-          const targetScope = orig.scope || 'card';
+          const targetScope = orig.scope === 'global' ? 'global' : 'card';
           state.data = await sendBridgeAction('saveOutfit', {
             saveName,
             scope: targetScope,
@@ -2025,16 +2186,21 @@
               descriptionHalfBody: q('mEditOwHalf')?.value.trim() || '',
             },
           });
-          state.editingOutfit = null;
-          if (state.wardrobeFilter !== 'all' && state.wardrobeFilter !== targetScope) {
-            state.wardrobeFilter = 'all';
-          }
+          state.wardrobeFilter = targetScope;
+          state.editingOutfit = {
+            origName: name,
+            origScope: targetScope,
+            name,
+            scope: targetScope,
+            description: q('mEditOwDesc')?.value.trim() || '',
+            descriptionHalfBody: q('mEditOwHalf')?.value.trim() || '',
+          };
           renderDrawer();
           showToast('已更新衣装');
           return;
         }
         if (t.dataset.delO) {
-          const delScope = t.dataset.delScope || 'card';
+          const delScope = t.dataset.delScope === 'global' ? 'global' : 'card';
           state.editingOutfit = null;
           state.data = await sendBridgeAction('deleteOutfit', { saveName, outfitName: t.dataset.delO, scope: delScope });
           renderDrawer();
@@ -2044,16 +2210,15 @@
         if (t.id === 'mSaveOutfit') {
           const name = q('mOwName')?.value.trim();
           if (!name) return showToast('请填写衣装名');
-          const targetScope = state.outfitEditScope || 'card';
+          const targetScope = state.outfitEditScope === 'global' ? 'global' : 'card';
           state.data = await sendBridgeAction('saveOutfit', {
             saveName,
             scope: targetScope,
             outfit: { name, description: q('mOwDesc')?.value.trim() || '', descriptionHalfBody: q('mOwHalf')?.value.trim() || '' },
           });
+          state.creatingOutfit = false;
           state.editingOutfit = null;
-          if (state.wardrobeFilter !== 'all' && state.wardrobeFilter !== targetScope) {
-            state.wardrobeFilter = 'all';
-          }
+          state.wardrobeFilter = targetScope;
           renderDrawer();
           showToast(targetScope === 'global' ? '已添加至全局衣柜' : '已添加至本卡衣柜');
           return;
@@ -2162,7 +2327,7 @@
       syncFabVisibility();
       registerWithQrDock();
       const activeEl = shadowRoot?.activeElement;
-      const editingNow = Boolean(state.editingOutfit) || (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName));
+      const editingNow = Boolean(state.editingOutfit || state.creatingOutfit || state.wardrobeSearchOpen) || (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName));
       if (state.open && (!hadData || (nextSig !== state.lastSyncSig && !editingNow))) {
         state.lastSyncSig = nextSig;
         renderDrawer();
