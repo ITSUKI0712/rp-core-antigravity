@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.7
+// @version      0.2.9
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -277,8 +277,8 @@
     dnaEditScope: 'card',
     creatingChar: false,
     wardrobeFilter: 'all',
-    selectedWardrobeChar: '',
     outfitEditScope: 'card',
+    editingOutfit: null,
     probeState: null,
     openFolds: { cg: true, nsfwCg: false, waitCg: false },
     lastSyncSig: '',
@@ -715,7 +715,6 @@
   function toggleOpen(force) {
     ensureHostMounted();
     const nextOpen = typeof force === 'boolean' ? force : !state.open;
-    if (!nextOpen && typeof state._flushAutoSave === 'function') state._flushAutoSave();
     state.open = nextOpen;
     if (drawerBackdrop) {
       drawerBackdrop.classList.toggle('open', state.open);
@@ -810,6 +809,10 @@
             h('label', { className: 'igs-settings-field' }, h('span', null, '亲密每楼张数'), h('input', { id: 'mNsfwCount', type: 'number', min: 1, max: 16, value: Number(cfg.nsfwCount ?? 1) })),
             h('label', { className: 'igs-settings-field' }, h('span', null, '最少字数门槛'), h('input', { id: 'mMinChars', type: 'number', min: 0, max: 2000, value: Number(cfg.minBodyChars ?? 50) })),
           ),
+          h('div', { className: 'igs-settings-row' },
+            h('span'),
+            h('button', { id: 'mSaveCtrlNums', className: 'igs-settings-action is-active', type: 'button' }, '保存数值'),
+          ),
         ),
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
@@ -877,6 +880,10 @@
             ),
           ),
           igsSwitchNode('mAutoAdopt', cfg.autoAdoptNewOutfits, '剧情新衣服自动收入固定衣柜'),
+          h('div', { className: 'igs-settings-row' },
+            h('span'),
+            h('button', { id: 'mSaveConsStr', className: 'igs-settings-action is-active', type: 'button' }, '保存重绘强度'),
+          ),
         ),
       );
     }
@@ -913,7 +920,10 @@
           ),
           h('div', { className: 'igs-settings-row' },
             h('span'),
-            h('button', { id: 'mProbeNai', className: 'igs-settings-action is-active', type: 'button' }, probe?.loading ? '探测中…' : '测连通与查额度'),
+            h('div', { className: 'igs-inline-actions' },
+              h('button', { id: 'mSaveConnectEndpoint', className: 'igs-settings-action', type: 'button' }, '保存地址'),
+              h('button', { id: 'mProbeNai', className: 'igs-settings-action is-active', type: 'button' }, probe?.loading ? '探测中…' : '测连通与查额度'),
+            ),
           ),
           probe && !probe.loading ? h('div', { className: `igs-settings-result${probe.ok ? '' : ' is-error'}` },
             h('div', { className: 'igs-settings-result-main' }, probe.summary || (probe.ok ? '连接正常' : '连接失败')),
@@ -931,6 +941,10 @@
             h('label', { className: 'igs-settings-field' }, h('span', null, '引导强度'), h('input', { id: 'mNaiDefScale', type: 'number', step: '0.5', min: 1, max: 20, value: Number(nai.defaultScale ?? 5) })),
           ),
           igsSwitchNode('mNaiQuality', nai.qualityToggle !== false, '自动附加官方质量词'),
+          h('div', { className: 'igs-settings-row' },
+            h('span'),
+            h('button', { id: 'mSaveConnectParams', className: 'igs-settings-action is-active', type: 'button' }, '保存步数与引导'),
+          ),
         ),
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
@@ -998,6 +1012,14 @@
       const cur = activeItem?.entry || {};
       const views = cur.views || {};
       const saveScope = state.dnaEditScope || curScope;
+      const curDefaultOutfit = curKey
+        ? String((curScope === 'global' ? d.globalAssets : d.cardAssets)?.characterDefaultOutfits?.[curKey] || '')
+        : '';
+      const wardrobeNames = Array.from(new Set([
+        ...Object.keys(d.cardAssets?.wardrobe || {}),
+        ...Object.keys(d.globalAssets?.wardrobe || {}),
+        ...(curDefaultOutfit ? [curDefaultOutfit] : []),
+      ]));
       return h('div', { className: 'igs-settings-grid' },
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
@@ -1046,17 +1068,34 @@
           ),
           h('div', { className: 'igs-source-filter-grid is-wide' },
             h('label', { className: 'igs-settings-field' }, h('span', null, '稳定性格'), h('input', { id: 'mDnaPers', value: cur.personality || '' })),
-            igsSwitchNode('mDnaUser', Boolean(activeItem?.isUser), '设为主角'),
+            h('label', { className: 'igs-settings-field' },
+              h('span', null, '默认穿着'),
+              h('select', { id: 'mDnaDefaultOutfit' },
+                h('option', { value: '', selected: !curDefaultOutfit }, '不指定'),
+                wardrobeNames.map((n) => h('option', { value: n, selected: n === curDefaultOutfit }, n)),
+              ),
+            ),
           ),
+          igsSwitchNode('mDnaUser', Boolean(activeItem?.isUser), '设为主角'),
           [['full_body', '全身外貌'], ['half_body', '半身外貌'], ['portrait', '头像外貌']].map(([v, lbl]) => h('div', { className: 'igs-settings-field' },
             h('span', null, lbl),
             h('textarea', { 'data-dna-subj': v, rows: 2, value: views[v]?.subject || '' }),
             h('input', { 'data-dna-neg': v, value: views[v]?.negative || '', placeholder: '排除项' }),
           )),
-          state.creatingChar ? h('div', { className: 'igs-settings-row' },
+          h('div', { className: 'igs-settings-row' },
             h('span'),
-            h('button', { id: 'mSaveDna', className: 'igs-settings-action is-active', type: 'button' }, '添加角色'),
-          ) : null,
+            h('div', { className: 'igs-inline-actions' },
+              curKey
+                ? [
+                    h('button', { id: 'mResetDna', className: 'igs-settings-action', type: 'button' }, '取消修改'),
+                    h('button', { id: 'mSaveDna', className: 'igs-settings-action is-active', type: 'button' }, '保存修改'),
+                  ]
+                : [
+                    h('button', { id: 'mCancelNewChar', className: 'igs-settings-action', type: 'button' }, '取消'),
+                    h('button', { id: 'mSaveDna', className: 'igs-settings-action is-active', type: 'button' }, '添加角色'),
+                  ],
+            ),
+          ),
         ),
       );
     }
@@ -1064,33 +1103,36 @@
     if (state.cgTab === 'wardrobe') {
       const filter = state.wardrobeFilter || 'all';
       const pending = (d.candidates || []).filter((c) => c.status === 'pending');
-      const charKeys = Array.from(new Set([
-        ...Object.keys(d.cardAssets?.characterDna || {}),
-        ...Object.keys(d.globalAssets?.characterDna || {}),
-        ...Object.keys(d.cardAssets?.characterOutfits || {}),
-        ...Object.keys(d.globalAssets?.characterOutfits || {}),
-      ]));
-      if (!state.selectedWardrobeChar && charKeys.length) state.selectedWardrobeChar = charKeys[0];
-      const curChar = state.selectedWardrobeChar;
-      const cardMap = (curChar && d.cardAssets?.characterOutfits?.[curChar]) || {};
-      const globalMap = (curChar && d.globalAssets?.characterOutfits?.[curChar]) || {};
+      const cardMap = d.cardAssets?.wardrobe || {};
+      const globalMap = d.globalAssets?.wardrobe || {};
+      const toRow = (name, entry, scope, both = false) => ({
+        name: String(entry?.name || name).trim(),
+        prompt: String(entry?.prompt ?? entry?.description ?? '').trim(),
+        promptHalfBody: String(entry?.promptHalfBody ?? entry?.descriptionHalfBody ?? '').trim(),
+        _scope: scope,
+        _both: both,
+      });
       const outfits = [];
       if (filter === 'card') {
-        for (const o of Object.values(cardMap)) outfits.push({ ...o, _scope: 'card' });
+        for (const [name, entry] of Object.entries(cardMap)) outfits.push(toRow(name, entry, 'card', Boolean(globalMap[name])));
       } else if (filter === 'global') {
-        for (const o of Object.values(globalMap)) outfits.push({ ...o, _scope: 'global' });
+        for (const [name, entry] of Object.entries(globalMap)) outfits.push(toRow(name, entry, 'global', Boolean(cardMap[name])));
       } else {
         for (const name of Array.from(new Set([...Object.keys(cardMap), ...Object.keys(globalMap)]))) {
-          if (cardMap[name]) outfits.push({ ...cardMap[name], _scope: 'card' });
-          else if (globalMap[name]) outfits.push({ ...globalMap[name], _scope: 'global' });
+          if (cardMap[name]) outfits.push(toRow(name, cardMap[name], 'card', Boolean(globalMap[name])));
+          else if (globalMap[name]) outfits.push(toRow(name, globalMap[name], 'global', false));
         }
       }
       const saveScope = state.outfitEditScope || (filter === 'global' ? 'global' : 'card');
+      const editing = state.editingOutfit;
       return h('div', { className: 'igs-settings-grid' },
         pending.length ? h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-title' }, `待确认服装词（${pending.length}）`),
           h('div', { className: 'igs-edit-card' }, pending.map((c) => h('div', { className: 'igs-edit-row' },
-            h('div', { className: 'igs-edit-main' }, h('b', null, `${c.characterKey} · ${c.name}`), h('span', null, c.description)),
+            h('div', { className: 'igs-edit-main' },
+              h('b', null, c.name, c.characterKey ? h('span', { className: 'igs-scope-tag' }, c.characterKey) : null),
+              h('span', null, c.description),
+            ),
             h('div', { className: 'igs-edit-ops' },
               h('button', { className: 'igs-settings-action is-active', 'data-cand-adopt': c.id, type: 'button' }, '收入'),
               h('button', { className: 'igs-settings-action', 'data-cand-discard': c.id, type: 'button' }, '忽略'),
@@ -1104,39 +1146,65 @@
               [['all', '全部'], ['card', '本卡'], ['global', '全局']].map(([v, lbl]) => h('button', { className: `igs-segmented-btn${filter === v ? ' is-active' : ''}`, 'data-wardrobe-filter': v, type: 'button' }, lbl)),
             ),
           ),
-          h('div', { className: 'igs-trait-row' }, charKeys.map((k) => h('button', { className: `igs-trait-chip${k === curChar ? ' is-active' : ''}`, 'data-pick-w': k, type: 'button' }, k))),
           outfits.length
-            ? h('div', { className: 'igs-edit-card' }, outfits.map((o) => h('div', { className: 'igs-edit-row' },
-                h('div', { className: 'igs-edit-main' },
-                  h('b', null, `${o.name}${o.isDefault ? '（默认）' : ''}`, h('span', { className: 'igs-scope-tag' }, o._scope === 'global' ? '全局' : '本卡')),
-                  h('span', null, o.description || ''),
-                ),
-                h('div', { className: 'igs-edit-ops' },
-                  h('button', { className: 'igs-settings-action', 'data-move-o': o.name, 'data-from-scope': o._scope, 'data-to-scope': o._scope === 'global' ? 'card' : 'global', type: 'button' }, o._scope === 'global' ? '移入本卡' : '设为全局'),
-                  h('button', { className: 'igs-settings-action', 'data-edit-o': o.name, 'data-edit-scope': o._scope, type: 'button' }, '编辑'),
-                  h('button', { className: 'igs-settings-action is-danger', 'data-del-o': o.name, 'data-del-scope': o._scope, type: 'button' }, '删除'),
-                ),
-              )))
+            ? h('div', { className: 'igs-edit-card' }, outfits.map((o) => {
+                const isEditing = Boolean(
+                  editing
+                  && editing.origName === o.name
+                  && editing.origScope === o._scope,
+                );
+                if (isEditing) {
+                  return h('div', { className: 'igs-edit-row is-editing' },
+                    h('div', { className: 'igs-inline-editor' },
+                      h('div', { className: 'igs-source-filter-head' },
+                        h('div', { className: 'igs-source-filter-title' }, '编辑衣装'),
+                        h('div', { className: 'igs-segmented' },
+                          h('button', { className: `igs-segmented-btn${editing.scope === 'card' ? ' is-active' : ''}`, 'data-inline-outfit-scope': 'card', type: 'button' }, '本卡'),
+                          h('button', { className: `igs-segmented-btn${editing.scope === 'global' ? ' is-active' : ''}`, 'data-inline-outfit-scope': 'global', type: 'button' }, '全局'),
+                        ),
+                      ),
+                      h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名称'), h('input', { id: 'mEditOwName', value: editing.name || '' })),
+                      h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mEditOwDesc', rows: 3, value: editing.description || '' })),
+                      h('label', { className: 'igs-settings-field' }, h('span', null, '半身衣装'), h('textarea', { id: 'mEditOwHalf', rows: 2, value: editing.descriptionHalfBody || '' })),
+                      h('div', { className: 'igs-settings-row' },
+                        h('span'),
+                        h('div', { className: 'igs-inline-actions' },
+                          h('button', { id: 'mCancelEditOutfit', className: 'igs-settings-action', type: 'button' }, '取消'),
+                          h('button', { id: 'mSaveEditOutfit', className: 'igs-settings-action is-active', type: 'button' }, '保存修改'),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                const scopeTag = o._both && filter === 'all' ? '本卡覆盖' : (o._scope === 'global' ? '全局' : '本卡');
+                return h('div', { className: 'igs-edit-row' },
+                  h('div', { className: 'igs-edit-main' },
+                    h('b', null, o.name, h('span', { className: 'igs-scope-tag' }, scopeTag)),
+                    h('span', null, o.prompt || ''),
+                  ),
+                  h('div', { className: 'igs-edit-ops' },
+                    h('button', { className: 'igs-settings-action', 'data-move-o': o.name, 'data-from-scope': o._scope, 'data-to-scope': o._scope === 'global' ? 'card' : 'global', type: 'button' }, o._scope === 'global' ? '移入本卡' : '设为全局'),
+                    h('button', { className: 'igs-settings-action', 'data-edit-o': o.name, 'data-edit-scope': o._scope, type: 'button' }, '编辑'),
+                    h('button', { className: 'igs-settings-action is-danger', 'data-del-o': o.name, 'data-del-scope': o._scope, type: 'button' }, '删除'),
+                  ),
+                );
+              }))
             : h('div', { className: 'igs-source-filter-note' }, '暂无衣装'),
         ),
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
-            h('div', { className: 'igs-source-filter-title' }, '新增 / 修改衣装'),
+            h('div', { className: 'igs-source-filter-title' }, '新增衣装'),
             h('div', { className: 'igs-segmented' },
               h('button', { className: `igs-segmented-btn${saveScope === 'card' ? ' is-active' : ''}`, 'data-outfit-save-scope': 'card', type: 'button' }, '本卡'),
               h('button', { className: `igs-segmented-btn${saveScope === 'global' ? ' is-active' : ''}`, 'data-outfit-save-scope': 'global', type: 'button' }, '全局'),
             ),
           ),
-          h('div', { className: 'igs-source-filter-grid' },
-            h('label', { className: 'igs-settings-field' }, h('span', null, '所属角色'), h('input', { id: 'mOwChar', value: curChar || '' })),
-            h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名'), h('input', { id: 'mOwName' })),
-          ),
+          h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名称'), h('input', { id: 'mOwName', placeholder: '冬日大衣' })),
           h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mOwDesc', rows: 2 })),
           h('label', { className: 'igs-settings-field' }, h('span', null, '半身衣装'), h('textarea', { id: 'mOwHalf', rows: 2 })),
-          igsSwitchNode('mOwDef', false, '设为默认穿着'),
           h('div', { className: 'igs-settings-row' },
             h('span'),
-            h('button', { id: 'mSaveOutfit', className: 'igs-settings-action is-active', type: 'button' }, '保存衣装'),
+            h('button', { id: 'mSaveOutfit', className: 'igs-settings-action is-active', type: 'button' }, '添加衣装'),
           ),
         ),
       );
@@ -1167,6 +1235,10 @@
         h('div', { className: 'igs-source-filter-title' }, '提示词补充'),
         h('label', { className: 'igs-settings-field' }, h('span', null, '亲密温和附加词'), h('textarea', { id: 'mNsfwExtra', rows: 2, value: cfg.nsfwExtra || '' })),
         h('label', { className: 'igs-settings-field' }, h('span', null, '写词补充要求'), h('textarea', { id: 'mAppendix', rows: 2, value: cfg.customSystemAppendix || '' })),
+        h('div', { className: 'igs-settings-row' },
+          h('span'),
+          h('button', { id: 'mSavePresets', className: 'igs-settings-action is-active', type: 'button' }, '保存补充词'),
+        ),
       ),
       h('div', { className: 'igs-source-filter' },
         h('div', { className: 'igs-source-filter-title' }, '生图日志'),
@@ -1305,6 +1377,12 @@
         .igs-edit-main > b { font-size:12.5px; color:var(--igs-settings-ink); }
         .igs-edit-ops { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; flex-shrink:0; }
         .igs-edit-card .igs-settings-action { height:28px; padding:0 10px; background:var(--igs-settings-raised); }
+        .igs-edit-card .igs-settings-action.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); }
+        .igs-inline-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+        .igs-inline-editor { display:flex; flex-direction:column; gap:10px; padding:2px 0; }
+        .igs-inline-editor .igs-settings-field input, .igs-inline-editor .igs-settings-field select, .igs-inline-editor .igs-settings-field textarea, .igs-inline-editor .igs-switch, .igs-inline-editor .igs-segmented { background:var(--igs-settings-surface); }
+        .igs-inline-editor .igs-settings-field input:focus, .igs-inline-editor .igs-settings-field select:focus, .igs-inline-editor .igs-settings-field textarea:focus { background:var(--igs-settings-raised); }
+        .igs-inline-editor .igs-switch:has(input:checked) { background:var(--igs-settings-highlight); }
         .igs-image-cg-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
         .igs-image-cg-tile { display:flex; flex-direction:column; gap:5px; font-size:11.5px; }
         .igs-image-cg-tile img { width:100%; aspect-ratio:16/10; object-fit:cover; border:0; border-radius:4px; background:var(--igs-settings-paper); }
@@ -1509,21 +1587,27 @@
 
     shadowRoot.getElementById('spSaveSel').addEventListener('change', async (e) => {
       try {
-        flushAutoSave();
         await saveQueue;
         state.data = await sendBridgeAction('getState', { saveName: e.target.value });
         state.selectedChar = '';
-        state.selectedWardrobeChar = '';
+        state.editingOutfit = null;
         renderDrawer();
       } catch (err) { showToast(err.message); }
     });
 
-    let autoSaveTimer = null;
-    let pendingAutoSave = null;
-
     const q = (id) => shadowRoot.getElementById(id);
 
-    function saveControlNow(opts = {}) {
+    function parseFiniteNum(el, label, min, max) {
+      const raw = String(el?.value ?? '').trim();
+      if (raw === '') throw new Error(`请填写${label}`);
+      const val = Number(raw);
+      if (!Number.isFinite(val) || (min !== undefined && val < min) || (max !== undefined && val > max)) {
+        throw new Error(`${label}数值超出有效范围`);
+      }
+      return val;
+    }
+
+    function saveControlDiscreteNow(opts = {}) {
       if (!q('mEnabled')) return Promise.resolve();
       const saveName = state.data?.activeSave || '';
       const prevGlobalId = Number(state.data?.nai?.defaultArtistId ?? -1);
@@ -1560,16 +1644,11 @@
         defaultNewSaveEnabled: Boolean(q('mDefaultNewSave')?.checked),
         interludeEnabled: Boolean(q('mInterlude')?.checked),
         nsfwEnabled: Boolean(q('mNsfw')?.checked),
-        interludeProbability: Number(q('mProb')?.value ?? 100),
-        interludeMaxCount: Number(q('mMax')?.value ?? 1),
-        nsfwCount: Number(q('mNsfwCount')?.value ?? 1),
-        minBodyChars: Number(q('mMinChars')?.value ?? 50),
         partitionEnabled: Boolean(q('mPart')?.checked),
         overrides,
         scheme: q('mScheme')?.value || 'standard',
         cgSubject: q('mSubj')?.value || 'character',
         consistencyModel: q('mConsModel')?.value || 'nai-diffusion-5-full-inpainting',
-        consistencyStrength: Number(q('mConsStr')?.value ?? 0.6),
         waitCg: { enabled: Boolean(q('mWaitOn')?.checked), mode: 'library', worldview: q('mWaitWv')?.value || 'modern' },
         autoAdoptNewOutfits: Boolean(q('mAutoAdopt')?.checked),
       };
@@ -1591,20 +1670,20 @@
       });
     }
 
-    function saveNaiConfigNow(opts = {}) {
-      if (!q('mNaiBaseUrl') && !q('mNaiDefModel') && !q('mNaiDefSteps')) return Promise.resolve();
+    function saveControlPatchExplicit(patch, toastText = '已保存') {
       const saveName = state.data?.activeSave || '';
-      const prev = state.data?.nai || {};
-      const patch = {
-        baseUrl: q('mNaiBaseUrl')?.value.trim() || prev.baseUrl || 'https://image.novelai.net',
-        proxy: q('mNaiProxy') ? q('mNaiProxy').value.trim() : (prev.proxy || ''),
-        decode: q('mNaiDecode')?.value || prev.decode || 'json',
-        defaultModel: q('mNaiDefModel')?.value || prev.defaultModel || '',
-        defaultSampler: q('mNaiDefSampler')?.value || prev.defaultSampler || 'k_euler_ancestral',
-        defaultSteps: Number(q('mNaiDefSteps')?.value ?? prev.defaultSteps ?? 28),
-        defaultScale: Number(q('mNaiDefScale')?.value ?? prev.defaultScale ?? 5),
-        qualityToggle: q('mNaiQuality') ? Boolean(q('mNaiQuality').checked) : Boolean(prev.qualityToggle),
-      };
+      return enqueueSave(async (mySeq) => {
+        const res = await sendBridgeAction('saveConfig', { saveName, scope: 'global', patch });
+        if (mySeq === latestSaveSeq) {
+          state.data = res;
+          registerWithQrDock();
+        }
+        if (toastText) showToast(toastText);
+      });
+    }
+
+    function saveNaiPatchNow(patch, opts = {}) {
+      const saveName = state.data?.activeSave || '';
       return enqueueSave(async (mySeq) => {
         const res = await sendBridgeAction('saveNaiConfig', { saveName, patch });
         if (mySeq === latestSaveSeq) {
@@ -1615,32 +1694,24 @@
       });
     }
 
-    function savePresetsNow(opts = {}) {
-      if (!q('mNsfwExtra') && !q('mAppendix')) return Promise.resolve();
-      const saveName = state.data?.activeSave || '';
-      const patch = {
-        nsfwExtra: q('mNsfwExtra')?.value.trim() || '',
-        customSystemAppendix: q('mAppendix')?.value.trim() || '',
-      };
-      return enqueueSave(async (mySeq) => {
-        const res = await sendBridgeAction('saveConfig', { saveName, scope: 'global', patch });
-        if (mySeq === latestSaveSeq) {
-          state.data = res;
-          if (opts.rerender && state.cgTab === 'presets') renderDrawer();
-        }
-        if (!opts.silentToast) showToast('已保存');
-      });
+    function syncInlineOutfitDraftFromDom() {
+      if (!state.editingOutfit) return;
+      if (q('mEditOwName')) state.editingOutfit.name = q('mEditOwName').value;
+      if (q('mEditOwDesc')) state.editingOutfit.description = q('mEditOwDesc').value;
+      if (q('mEditOwHalf')) state.editingOutfit.descriptionHalfBody = q('mEditOwHalf').value;
     }
 
-    function saveDnaNow(opts = {}) {
+    function saveDnaNow() {
       if (!q('mDnaName')) return Promise.resolve();
       const key = q('mDnaName')?.value.trim();
       if (!key) {
-        if (!opts.auto) showToast('请填写角色名');
+        showToast('请填写角色名');
         return Promise.resolve();
       }
       const saveName = state.data?.activeSave || '';
-      const targetScope = state.creatingChar ? (state.dnaEditScope || 'card') : (state.selectedCharScope || 'card');
+      const isCreating = Boolean(state.creatingChar || !state.selectedChar);
+      const prevKey = isCreating ? '' : state.selectedChar;
+      const targetScope = isCreating ? (state.dnaEditScope || 'card') : (state.selectedCharScope || 'card');
       const views = {};
       for (const v of ['full_body', 'half_body', 'portrait']) {
         views[v] = {
@@ -1653,57 +1724,35 @@
         views,
         aliases,
         personality: q('mDnaPers')?.value.trim() || '',
+        defaultOutfit: q('mDnaDefaultOutfit')?.value || '',
         isUserCharacter: Boolean(q('mDnaUser')?.checked),
       };
       return enqueueSave(async (mySeq) => {
-        const res = await sendBridgeAction('saveDna', { saveName, characterKey: key, scope: targetScope, payload });
+        const res = await sendBridgeAction('saveDna', {
+          saveName,
+          characterKey: key,
+          previousCharacterKey: prevKey && prevKey !== key ? prevKey : undefined,
+          scope: targetScope,
+          payload,
+        });
         if (mySeq === latestSaveSeq) {
           state.data = res;
           state.creatingChar = false;
           state.selectedChar = key;
           state.selectedCharScope = targetScope;
-          if (opts.rerender && state.cgTab === 'dna') renderDrawer();
+          if (state.cgTab === 'dna') renderDrawer();
         }
-        if (!opts.silentToast) showToast(opts.toastText || '已保存');
+        showToast(isCreating
+          ? (targetScope === 'global' ? '已添加至全局角色' : '已添加至本卡角色')
+          : '已保存角色修改');
       });
     }
 
-    function scheduleAutoSave(runner, delay = 300) {
-      if (autoSaveTimer) clearTimeout(autoSaveTimer);
-      pendingAutoSave = runner;
-      if (delay <= 0) {
-        autoSaveTimer = null;
-        const fn = pendingAutoSave;
-        pendingAutoSave = null;
-        fn().catch((err) => showToast(err?.message || String(err)));
-        return;
-      }
-      autoSaveTimer = setTimeout(() => {
-        autoSaveTimer = null;
-        const fn = pendingAutoSave;
-        pendingAutoSave = null;
-        if (fn) fn().catch((err) => showToast(err?.message || String(err)));
-      }, delay);
-    }
-
-    function flushAutoSave() {
-      if (autoSaveTimer) {
-        clearTimeout(autoSaveTimer);
-        autoSaveTimer = null;
-      }
-      if (pendingAutoSave) {
-        const fn = pendingAutoSave;
-        pendingAutoSave = null;
-        fn().catch((err) => showToast(err?.message || String(err)));
-      }
-    }
-    state._flushAutoSave = flushAutoSave;
-
     shadowRoot.querySelectorAll('.igs-settings-nav-item').forEach((b) => {
-      b.addEventListener('click', () => { flushAutoSave(); state.module = b.dataset.mod; setNavOpen(false); renderDrawer(); });
+      b.addEventListener('click', () => { state.module = b.dataset.mod; setNavOpen(false); renderDrawer(); });
     });
     shadowRoot.querySelectorAll('.igs-page-tab').forEach((b) => {
-      b.addEventListener('click', () => { flushAutoSave(); state.cgTab = b.dataset.tab; renderDrawer(); });
+      b.addEventListener('click', () => { state.cgTab = b.dataset.tab; renderDrawer(); });
     });
 
     const spBody = shadowRoot.getElementById('spBody');
@@ -1712,78 +1761,37 @@
       if (det?.tagName === 'DETAILS' && det.dataset.fold) state.openFolds[det.dataset.fold] = det.open;
     }, true);
 
+    // 统一保存规范（路线 B）：仅开关与下拉即时保存，所有键盘输入框显式点击「保存」落盘
     spBody.addEventListener('change', (e) => {
       const el = e.target;
       if (!el || !state.data) return;
       if (state.cgTab === 'control') {
-        const isCtrl = el.id === 'mGlobalArtist' || el.id === 'mEnabled' || el.id === 'mDefaultNewSave' || el.id === 'mInterlude' || el.id === 'mNsfw'
+        const isDiscreteCtrl = el.id === 'mGlobalArtist' || el.id === 'mEnabled' || el.id === 'mDefaultNewSave' || el.id === 'mInterlude' || el.id === 'mNsfw'
           || el.id === 'mPart' || el.id === 'mScheme' || el.id === 'mSubj' || el.id === 'mConsModel'
           || el.id === 'mWaitOn' || el.id === 'mWaitWv' || el.id === 'mAutoAdopt'
-          || el.id === 'mProb' || el.id === 'mMax' || el.id === 'mNsfwCount' || el.id === 'mMinChars' || el.id === 'mConsStr'
           || el.hasAttribute('data-ov-artist') || el.hasAttribute('data-ov-model') || el.hasAttribute('data-ov-size');
-        if (isCtrl) {
+        if (isDiscreteCtrl) {
           if (el.id === 'mPart') {
             const listEl = q('mPartList');
             if (listEl) listEl.hidden = !el.checked;
           }
-          scheduleAutoSave(() => saveControlNow({
+          saveControlDiscreteNow({
             fromGlobalArtist: el.id === 'mGlobalArtist',
             rerender: el.id === 'mGlobalArtist',
-          }), 0);
+          }).catch((err) => showToast(err?.message || String(err)));
         }
         return;
       }
       if (state.cgTab === 'connect') {
-        if (['mNaiBaseUrl', 'mNaiProxy', 'mNaiDecode', 'mNaiDefModel', 'mNaiDefSampler', 'mNaiDefSteps', 'mNaiDefScale', 'mNaiQuality'].includes(el.id)) {
-          scheduleAutoSave(() => saveNaiConfigNow(), 0);
-        }
-        return;
-      }
-      if (state.cgTab === 'presets') {
-        if (el.id === 'mNsfwExtra' || el.id === 'mAppendix') {
-          scheduleAutoSave(() => savePresetsNow(), 0);
-        }
-        return;
-      }
-      if (state.cgTab === 'dna' && !state.creatingChar) {
-        if (el.id === 'mDnaUser' || el.id === 'mDnaName' || el.id === 'mDnaAlias' || el.id === 'mDnaPers'
-          || el.hasAttribute('data-dna-subj') || el.hasAttribute('data-dna-neg')) {
-          scheduleAutoSave(() => saveDnaNow({ auto: true, rerender: el.id === 'mDnaUser' || el.id === 'mDnaName' }), 0);
+        if (['mNaiDecode', 'mNaiDefModel', 'mNaiDefSampler', 'mNaiQuality'].includes(el.id)) {
+          const patch = {};
+          if (el.id === 'mNaiDecode') patch.decode = el.value;
+          else if (el.id === 'mNaiDefModel') patch.defaultModel = el.value;
+          else if (el.id === 'mNaiDefSampler') patch.defaultSampler = el.value;
+          else if (el.id === 'mNaiQuality') patch.qualityToggle = Boolean(el.checked);
+          saveNaiPatchNow(patch).catch((err) => showToast(err?.message || String(err)));
         }
       }
-    });
-
-    spBody.addEventListener('input', (e) => {
-      const el = e.target;
-      if (!el || !state.data) return;
-      if (state.cgTab === 'control') {
-        if (el.id === 'mProb' || el.id === 'mMax' || el.id === 'mNsfwCount' || el.id === 'mMinChars' || el.id === 'mConsStr') {
-          scheduleAutoSave(() => saveControlNow(), 300);
-        }
-        return;
-      }
-      if (state.cgTab === 'connect') {
-        if (el.id === 'mNaiBaseUrl' || el.id === 'mNaiProxy' || el.id === 'mNaiDefSteps' || el.id === 'mNaiDefScale') {
-          scheduleAutoSave(() => saveNaiConfigNow(), 300);
-        }
-        return;
-      }
-      if (state.cgTab === 'presets') {
-        if (el.id === 'mNsfwExtra' || el.id === 'mAppendix') {
-          scheduleAutoSave(() => savePresetsNow(), 300);
-        }
-        return;
-      }
-      if (state.cgTab === 'dna' && !state.creatingChar) {
-        if (el.id === 'mDnaName' || el.id === 'mDnaAlias' || el.id === 'mDnaPers'
-          || el.hasAttribute('data-dna-subj') || el.hasAttribute('data-dna-neg')) {
-          scheduleAutoSave(() => saveDnaNow({ auto: true }), 300);
-        }
-      }
-    });
-
-    spBody.addEventListener('focusout', () => {
-      if (pendingAutoSave) flushAutoSave();
     });
 
     shadowRoot.getElementById('spFile').addEventListener('change', async (e) => {
@@ -1830,15 +1838,42 @@
           await dispatchChatAction(`请为周目「${saveName}」生成一张过场等待 CG（先运行 cg-bridge.mjs wait-cg ${saveName} 再调 nai_generate），出图后直接调用 present_story_cg 在对话内联展示（严禁贴本地路径链接）。`, '过场图');
           return;
         }
-        if (t.dataset.jumpTab) { flushAutoSave(); state.cgTab = t.dataset.jumpTab; renderDrawer(); return; }
+        if (t.dataset.jumpTab) { state.cgTab = t.dataset.jumpTab; renderDrawer(); return; }
+        if (t.id === 'mSaveCtrlNums') {
+          const patch = {
+            interludeProbability: parseFiniteNum(q('mProb'), '日常概率', 0, 100),
+            interludeMaxCount: parseFiniteNum(q('mMax'), '日常每楼张数', 1, 16),
+            nsfwCount: parseFiniteNum(q('mNsfwCount'), '亲密每楼张数', 1, 16),
+            minBodyChars: parseFiniteNum(q('mMinChars'), '最少字数门槛', 0, 2000),
+          };
+          await saveControlPatchExplicit(patch, '已保存触发数值');
+          return;
+        }
+        if (t.id === 'mSaveConsStr') {
+          const consistencyStrength = parseFiniteNum(q('mConsStr'), '重绘强度', 0.1, 1);
+          await saveControlPatchExplicit({ consistencyStrength }, '已保存重绘强度');
+          return;
+        }
         if (t.id === 'mFillOfficialUrl') {
           const inp = q('mNaiBaseUrl');
           if (inp) inp.value = 'https://image.novelai.net';
-          await saveNaiConfigNow({ toastText: '已填入并保存官方地址' });
+          await saveNaiPatchNow({ baseUrl: 'https://image.novelai.net' }, { toastText: '已填入并保存官方地址' });
+          return;
+        }
+        if (t.id === 'mSaveConnectEndpoint') {
+          const baseUrl = q('mNaiBaseUrl')?.value.trim() || '';
+          if (!baseUrl) return showToast('请填写接口地址');
+          const proxy = q('mNaiProxy')?.value.trim() || '';
+          await saveNaiPatchNow({ baseUrl, proxy }, { toastText: '已保存接口与代理' });
+          return;
+        }
+        if (t.id === 'mSaveConnectParams') {
+          const defaultSteps = parseFiniteNum(q('mNaiDefSteps'), '默认步数', 1, 50);
+          const defaultScale = parseFiniteNum(q('mNaiDefScale'), '引导强度', 1, 20);
+          await saveNaiPatchNow({ defaultSteps, defaultScale }, { toastText: '已保存默认参数' });
           return;
         }
         if (t.id === 'mProbeNai') {
-          flushAutoSave();
           await saveQueue;
           state.probeState = { loading: true };
           renderDrawer();
@@ -1874,10 +1909,9 @@
           showToast('已删除 Key');
           return;
         }
-        if (t.dataset.dnaFilter) { flushAutoSave(); state.dnaFilter = t.dataset.dnaFilter; state.creatingChar = false; renderDrawer(); return; }
-        if (t.dataset.dnaSaveScope) { flushAutoSave(); state.dnaEditScope = t.dataset.dnaSaveScope; renderDrawer(); return; }
+        if (t.dataset.dnaFilter) { state.dnaFilter = t.dataset.dnaFilter; state.creatingChar = false; renderDrawer(); return; }
+        if (t.dataset.dnaSaveScope) { state.dnaEditScope = t.dataset.dnaSaveScope; renderDrawer(); return; }
         if (t.dataset.pickChar) {
-          flushAutoSave();
           state.creatingChar = false;
           state.selectedChar = t.dataset.pickChar;
           state.selectedCharScope = t.dataset.pickCharScope || 'card';
@@ -1886,11 +1920,20 @@
           return;
         }
         if (t.id === 'mNewChar') {
-          flushAutoSave();
           state.creatingChar = true;
           state.selectedChar = '';
           state.dnaEditScope = state.dnaFilter === 'global' ? 'global' : 'card';
           renderDrawer();
+          return;
+        }
+        if (t.id === 'mCancelNewChar') {
+          state.creatingChar = false;
+          renderDrawer();
+          return;
+        }
+        if (t.id === 'mResetDna') {
+          renderDrawer();
+          showToast('已取消修改');
           return;
         }
         if (t.id === 'mImportIgs') { shadowRoot.getElementById('spFile').click(); return; }
@@ -1905,7 +1948,7 @@
           return;
         }
         if (t.id === 'mSaveDna') {
-          await saveDnaNow({ rerender: true, toastText: (state.dnaEditScope || 'card') === 'global' ? '已添加至全局角色' : '已添加至本卡角色' });
+          await saveDnaNow();
           return;
         }
         if (t.id === 'mDelChar' && state.selectedChar) {
@@ -1920,17 +1963,17 @@
         if (t.dataset.wardrobeFilter) {
           state.wardrobeFilter = t.dataset.wardrobeFilter;
           state.outfitEditScope = state.wardrobeFilter === 'global' ? 'global' : 'card';
+          state.editingOutfit = null;
           renderDrawer();
           return;
         }
         if (t.dataset.outfitSaveScope) { state.outfitEditScope = t.dataset.outfitSaveScope; renderDrawer(); return; }
-        if (t.dataset.pickW) { state.selectedWardrobeChar = t.dataset.pickW; renderDrawer(); return; }
         if (t.dataset.moveO) {
           const fromScope = t.dataset.fromScope || 'card';
           const toScope = t.dataset.toScope || (fromScope === 'global' ? 'card' : 'global');
+          state.editingOutfit = null;
           state.data = await sendBridgeAction('moveOutfitScope', {
             saveName,
-            characterKey: state.selectedWardrobeChar,
             outfitName: t.dataset.moveO,
             fromScope,
             toScope,
@@ -1942,40 +1985,84 @@
         if (t.dataset.editO) {
           const editScope = t.dataset.editScope || 'card';
           const src = editScope === 'global' ? state.data?.globalAssets : state.data?.cardAssets;
-          const o = src?.characterOutfits?.[state.selectedWardrobeChar]?.[t.dataset.editO]
-            || state.data?.assets?.characterOutfits?.[state.selectedWardrobeChar]?.[t.dataset.editO];
-          state.outfitEditScope = editScope;
+          const o = src?.wardrobe?.[t.dataset.editO] || state.data?.assets?.wardrobe?.[t.dataset.editO];
+          if (!o) return;
+          state.editingOutfit = {
+            origName: o.name || t.dataset.editO,
+            origScope: editScope,
+            name: o.name || t.dataset.editO,
+            scope: editScope,
+            description: o.prompt ?? o.description ?? '',
+            descriptionHalfBody: o.promptHalfBody ?? o.descriptionHalfBody ?? '',
+          };
           renderDrawer();
-          if (o) {
-            q('mOwChar').value = state.selectedWardrobeChar;
-            q('mOwName').value = o.name || '';
-            q('mOwDesc').value = o.description || '';
-            q('mOwHalf').value = o.descriptionHalfBody || '';
-            q('mOwDef').checked = Boolean(o.isDefault);
+          return;
+        }
+        if (t.dataset.inlineOutfitScope && state.editingOutfit) {
+          syncInlineOutfitDraftFromDom();
+          state.editingOutfit.scope = t.dataset.inlineOutfitScope;
+          renderDrawer();
+          return;
+        }
+        if (t.id === 'mCancelEditOutfit') {
+          state.editingOutfit = null;
+          renderDrawer();
+          return;
+        }
+        if (t.id === 'mSaveEditOutfit' && state.editingOutfit) {
+          const orig = state.editingOutfit;
+          const name = q('mEditOwName')?.value.trim() || '';
+          if (!name) return showToast('请填写衣装名');
+          const targetScope = orig.scope || 'card';
+          state.data = await sendBridgeAction('saveOutfit', {
+            saveName,
+            scope: targetScope,
+            previousOutfitName: orig.origName,
+            previousScope: orig.origScope,
+            outfit: {
+              name,
+              description: q('mEditOwDesc')?.value.trim() || '',
+              descriptionHalfBody: q('mEditOwHalf')?.value.trim() || '',
+            },
+          });
+          state.editingOutfit = null;
+          if (state.wardrobeFilter !== 'all' && state.wardrobeFilter !== targetScope) {
+            state.wardrobeFilter = 'all';
           }
+          renderDrawer();
+          showToast('已更新衣装');
           return;
         }
         if (t.dataset.delO) {
           const delScope = t.dataset.delScope || 'card';
-          state.data = await sendBridgeAction('deleteOutfit', { saveName, characterKey: state.selectedWardrobeChar, outfitName: t.dataset.delO, scope: delScope });
+          state.editingOutfit = null;
+          state.data = await sendBridgeAction('deleteOutfit', { saveName, outfitName: t.dataset.delO, scope: delScope });
           renderDrawer();
           showToast('已删除衣装');
           return;
         }
         if (t.id === 'mSaveOutfit') {
-          const charKey = q('mOwChar')?.value.trim();
           const name = q('mOwName')?.value.trim();
-          if (!charKey || !name) return showToast('请填写角色和衣装名');
+          if (!name) return showToast('请填写衣装名');
           const targetScope = state.outfitEditScope || 'card';
           state.data = await sendBridgeAction('saveOutfit', {
             saveName,
-            characterKey: charKey,
             scope: targetScope,
-            outfit: { name, description: q('mOwDesc')?.value.trim() || '', descriptionHalfBody: q('mOwHalf')?.value.trim() || '', isDefault: Boolean(q('mOwDef')?.checked) },
+            outfit: { name, description: q('mOwDesc')?.value.trim() || '', descriptionHalfBody: q('mOwHalf')?.value.trim() || '' },
           });
-          state.selectedWardrobeChar = charKey;
+          state.editingOutfit = null;
+          if (state.wardrobeFilter !== 'all' && state.wardrobeFilter !== targetScope) {
+            state.wardrobeFilter = 'all';
+          }
           renderDrawer();
-          showToast(targetScope === 'global' ? '已保存至全局衣柜' : '已保存至本卡衣柜');
+          showToast(targetScope === 'global' ? '已添加至全局衣柜' : '已添加至本卡衣柜');
+          return;
+        }
+        if (t.id === 'mSavePresets') {
+          await saveControlPatchExplicit({
+            nsfwExtra: q('mNsfwExtra')?.value.trim() || '',
+            customSystemAppendix: q('mAppendix')?.value.trim() || '',
+          }, '已保存提示词补充');
           return;
         }
         if (t.dataset.candAdopt || t.dataset.candDiscard) {
@@ -2075,7 +2162,7 @@
       syncFabVisibility();
       registerWithQrDock();
       const activeEl = shadowRoot?.activeElement;
-      const editingNow = activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName);
+      const editingNow = Boolean(state.editingOutfit) || (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName));
       if (state.open && (!hadData || (nextSig !== state.lastSyncSig && !editingNow))) {
         state.lastSyncSig = nextSig;
         renderDrawer();
