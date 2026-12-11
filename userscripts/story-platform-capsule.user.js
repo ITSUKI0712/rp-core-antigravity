@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.2.6
+// @version      0.2.7
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌与衣柜。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -28,6 +28,8 @@
   const PAGE_WIN = (typeof unsafeWindow !== 'undefined' && unsafeWindow) ? unsafeWindow : window;
   const HAS_UNSAFE_WIN = typeof unsafeWindow !== 'undefined' && unsafeWindow !== window;
   const seenMsgEvents = new WeakSet();
+  const inlineViewportTargets = new Set();
+  let viewportSyncTimer = null;
   let lastDockActionTs = 0;
 
   const ACTION_TIMEOUT_MS = 18000;
@@ -477,6 +479,92 @@
     const req = { type: 'agy-cream-theme-request', app: 'story-platform-capsule', origin: location.origin };
     try { window.postMessage(req, '*'); } catch { /* ignore */ }
     postToChildFrames(req);
+  }
+
+  function measureChatVisibleHeight() {
+    const vh = Math.round(window.visualViewport?.height || window.innerHeight || 0);
+    const vw = Math.round(window.visualViewport?.width || window.innerWidth || 0);
+    if (!vh) return { viewportWidth: vw, viewportHeight: vh, chatVisibleHeight: 0 };
+
+    let bottomLimit = vh;
+    try {
+      const inputs = document.querySelectorAll('textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"]');
+      for (const el of inputs) {
+        const r = el.getBoundingClientRect();
+        if (r.width >= 200 && r.height >= 18 && r.top > vh * 0.45 && r.top < vh) {
+          let boxTop = r.top;
+          let cur = el.parentElement;
+          for (let i = 0; i < 4 && cur; i += 1) {
+            const cr = cur.getBoundingClientRect();
+            if (cr.height > r.height && cr.height < vh * 0.36 && cr.top > vh * 0.42 && cr.top < boxTop) {
+              boxTop = cr.top;
+            }
+            cur = cur.parentElement;
+          }
+          const dockEl = document.querySelector('#agy-qr-dock, [data-agy-qr-dock], .agy-qr-dock');
+          if (dockEl) {
+            const dr = dockEl.getBoundingClientRect();
+            if (dr.height > 0 && dr.top > vh * 0.42 && dr.top < boxTop) {
+              boxTop = dr.top;
+            }
+          } else {
+            boxTop -= 36;
+          }
+          if (boxTop < bottomLimit) bottomLimit = boxTop;
+        }
+      }
+    } catch { /* ignore */ }
+
+    let topLimit = 52;
+    try {
+      const header = document.querySelector('header, [role="banner"]');
+      if (header) {
+        const hr = header.getBoundingClientRect();
+        if (hr.height >= 28 && hr.height <= 96 && hr.top <= 8) {
+          topLimit = Math.max(topLimit, Math.round(hr.bottom));
+        }
+      }
+    } catch { /* ignore */ }
+
+    let chatVisibleHeight = Math.round(bottomLimit - topLimit);
+    const fallbackHeight = Math.round(vh - 196);
+    if (!Number.isFinite(chatVisibleHeight) || chatVisibleHeight < 220 || chatVisibleHeight > vh - 160) {
+      chatVisibleHeight = fallbackHeight;
+    }
+    chatVisibleHeight = Math.max(240, Math.min(chatVisibleHeight, vh - 175));
+    return { viewportWidth: vw, viewportHeight: vh, chatVisibleHeight };
+  }
+
+  function broadcastInlineViewport(targetWin = null) {
+    const metrics = measureChatVisibleHeight();
+    if (!metrics.viewportHeight) return;
+    const msg = {
+      type: 'story-platform-viewport-sync',
+      viewportWidth: metrics.viewportWidth,
+      viewportHeight: metrics.viewportHeight,
+      chatVisibleHeight: metrics.chatVisibleHeight,
+    };
+    if (targetWin && targetWin !== window && targetWin !== PAGE_WIN) {
+      try { targetWin.postMessage(msg, '*'); } catch { /* ignore */ }
+      return;
+    }
+    for (const win of Array.from(inlineViewportTargets)) {
+      try {
+        if (!win || win.closed) {
+          inlineViewportTargets.delete(win);
+          continue;
+        }
+        win.postMessage(msg, '*');
+      } catch {
+        inlineViewportTargets.delete(win);
+      }
+    }
+    postToChildFrames(msg);
+  }
+
+  function scheduleViewportBroadcast() {
+    clearTimeout(viewportSyncTimer);
+    viewportSyncTimer = setTimeout(() => broadcastInlineViewport(), 70);
   }
 
   function renderSkinControl() {
@@ -1949,6 +2037,13 @@
       else toggleOpen();
       return;
     }
+    if (d.type === 'story-platform-inline-viewport-request' || (d.type === 'agy-cream-theme-request' && d.app === 'story-platform-inline')) {
+      if (event.source && event.source !== window && event.source !== PAGE_WIN) {
+        inlineViewportTargets.add(event.source);
+        broadcastInlineViewport(event.source);
+      }
+      if (d.type === 'story-platform-inline-viewport-request') return;
+    }
     if (d.type === 'agy-cream-theme-sync') {
       syncCreamMessage(d);
       return;
@@ -2003,9 +2098,17 @@
   if (HAS_UNSAFE_WIN) {
     try { PAGE_WIN.addEventListener('message', handleWindowMessage); } catch { /* ignore */ }
   }
-  window.addEventListener('focus', requestCreamTheme);
+  window.addEventListener('focus', () => {
+    requestCreamTheme();
+    scheduleViewportBroadcast();
+  });
+  window.addEventListener('resize', scheduleViewportBroadcast);
+  try { window.visualViewport?.addEventListener('resize', scheduleViewportBroadcast); } catch { /* ignore */ }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) requestCreamTheme();
+    if (!document.hidden) {
+      requestCreamTheme();
+      scheduleViewportBroadcast();
+    }
   });
 
   mountUi();
@@ -2022,6 +2125,7 @@
     ensureHostMounted();
     syncFabVisibility();
     requestCreamTheme();
+    broadcastInlineViewport();
     registerWithQrDock();
     queryQrDockStatus();
     if (!state.bridgeWin) pingBridge();
