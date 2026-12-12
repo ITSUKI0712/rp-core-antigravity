@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.0
+// @version      0.4.1
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -169,13 +169,13 @@
 
     const SUB_STYLE_ID = 'sp-tts-page-style';
     const SUB_CONFIG_KEY = 'story_platform_tts_config_v1';
-    let subEnabled = true;
+    let subEnabled = false;
     let subHideTags = true;
     try {
       const saved = typeof GM_getValue === 'function' ? GM_getValue(SUB_CONFIG_KEY, null) : null;
       if (saved) {
         const parsed = typeof saved === 'string' ? JSON.parse(saved) : saved;
-        if (parsed && parsed.enabled === false) subEnabled = false;
+        if (parsed && parsed.enabled === true) subEnabled = true;
         if (parsed && parsed.hideSpeakerTags === false) subHideTags = false;
       }
     } catch { /* ignore */ }
@@ -757,7 +757,9 @@
   const TTS_AUDIO_CACHE_NAME = 'story-platform-tts-audio-v1';
   const TTS_SPEED_STEPS = [0.85, 0.95, 1.0, 1.1, 1.2, 1.3];
   const TTS_DEFAULT_CONFIG = Object.freeze({
-    enabled: true,
+    enabled: false,
+    defaultNewSaveEnabled: false,
+    enabledBySave: {},
     hideSpeakerTags: true,
     baseUrl: '',
     panelUrl: '',
@@ -818,8 +820,17 @@
         }
       }
     }
+    const enabledBySave = {};
+    if (src.enabledBySave && typeof src.enabledBySave === 'object') {
+      for (const [k, v] of Object.entries(src.enabledBySave)) {
+        const ck = String(k || '').trim();
+        if (ck && typeof v === 'boolean') enabledBySave[ck] = v;
+      }
+    }
     return {
-      enabled: src.enabled !== false,
+      enabled: src.enabled === true,
+      defaultNewSaveEnabled: src.defaultNewSaveEnabled === true,
+      enabledBySave,
       hideSpeakerTags: src.hideSpeakerTags !== false,
       baseUrl: String(src.baseUrl || '').trim().replace(/\/+$/, ''),
       panelUrl: String(src.panelUrl || '').trim(),
@@ -873,8 +884,11 @@
     // 首次升级迁移：若电脑插件尚无语音配置，而旧版油猴本地已有配置，自动迁入电脑插件唯一数据源一次
     if (remoteTs === 0 && !alreadyMigrated && !ttsMigratingLegacy && state.bridgeWin && hasMeaningfulTtsData(ttsState.config, ttsState.voiceGenders)) {
       ttsMigratingLegacy = true;
+      const legacyPatch = { ...ttsState.config };
+      delete legacyPatch.enabled;
       sendBridgeAction('saveTtsConfig', {
-        patch: { ...ttsState.config },
+        saveName: state.data?.activeSave || '',
+        patch: legacyPatch,
         voiceGenders: { ...(ttsState.voiceGenders || {}) },
       }, 10000).then((res) => {
         writeStorageJson(TTS_LEGACY_MIGRATED_KEY, true);
@@ -928,7 +942,10 @@
     }
     syncTtsFloorButtons();
     renderTtsMiniPlayer();
-    sendBridgeAction('saveTtsConfig', { patch: patch || {} }, 10000)
+    sendBridgeAction('saveTtsConfig', {
+      saveName: state.data?.activeSave || '',
+      patch: patch || {},
+    }, 10000)
       .then((res) => {
         if (res?.tts) {
           applyDesktopTtsSnapshot(res.tts);
@@ -1188,7 +1205,10 @@
     }
     const next = ['f', 'm', 'n', 'u'].includes(g) ? g : 'u';
     ttsState.voiceGenders = { ...(ttsState.voiceGenders || {}), [voiceId]: next };
-    sendBridgeAction('saveTtsConfig', { voiceGenders: { [voiceId]: next } }, 10000)
+    sendBridgeAction('saveTtsConfig', {
+      saveName: state.data?.activeSave || '',
+      voiceGenders: { [voiceId]: next },
+    }, 10000)
       .then((res) => {
         if (res?.tts) {
           applyDesktopTtsSnapshot(res.tts);
@@ -1251,7 +1271,11 @@
     if (!silent && state.open && state.module === 'tts') renderDrawer();
     try {
       if (state.bridgeWin) {
-        const res = await sendBridgeAction('fetchTtsVoices', { baseUrl: base, apiKey: cfg.apiKey }, 20000);
+        const res = await sendBridgeAction('fetchTtsVoices', {
+          saveName: state.data?.activeSave || '',
+          baseUrl: base,
+          apiKey: cfg.apiKey,
+        }, 20000);
         if (!res?.ok) throw new Error(res?.error || '拉取声音库失败');
         if (res.tts) {
           applyDesktopTtsSnapshot(res.tts);
@@ -3185,16 +3209,18 @@
     if (tab === 'play') {
       const floors = findAiFloorElements();
       const totalFloors = floors.length || ttsState.subframeFloorCount || 0;
+      const activeSave = state.data?.activeSave || '';
+      const saveTitle = activeSave ? `当前存档 · ${activeSave}` : '当前存档';
       const readyText = cfg.apiKey
         ? `已就绪 · ${ttsState.voices.length ? `${ttsState.voices.length} 个音色` : '点声音库拉取'}`
         : '尚未填写 API Key';
       return h('div', { className: 'igs-settings-grid' },
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
-            h('div', { className: 'igs-source-filter-title' }, '语音朗读'),
+            h('div', { className: 'igs-source-filter-title', title: saveTitle }, saveTitle),
             h('span', { className: 'igs-source-filter-note' }, readyText),
           ),
-          igsSwitchNode('ttsEnabled', cfg.enabled, '显示朗读按钮'),
+          igsSwitchNode('ttsEnabled', cfg.enabled, '本存档开启语音朗读'),
           h('div', { className: 'igs-stats-hero-actions' },
             h('button', { id: 'ttsPlayLatest', className: 'igs-settings-action is-active', type: 'button' },
               totalFloors ? `朗读本页最新回复（共 ${totalFloors} 楼）` : '朗读本页最新回复',
@@ -3206,6 +3232,7 @@
         ),
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-title' }, '朗读偏好'),
+          igsSwitchNode('ttsDefaultNewSave', Boolean(cfg.defaultNewSaveEnabled), '新开存档默认开启语音朗读'),
           h('div', { className: 'igs-source-filter-grid is-wide' },
             h('label', { className: 'igs-settings-field' },
               h('span', null, '朗读范围'),
@@ -4810,7 +4837,13 @@
             if (ttsState.status !== 'idle') stopTtsPlayback({ keepVisible: false });
           }
           saveTtsConfig({ enabled: on });
-          showToast(on ? '已显示朗读按钮' : '已隐藏朗读按钮');
+          showToast(on ? '本存档已开启语音朗读' : '本存档已关闭语音朗读');
+          return;
+        }
+        if (el.id === 'ttsDefaultNewSave') {
+          const on = Boolean(el.checked);
+          saveTtsConfig({ defaultNewSaveEnabled: on });
+          showToast(on ? '新开存档将默认开启语音朗读' : '新开存档将默认关闭语音朗读');
           return;
         }
         if (el.id === 'ttsHideTags') {
