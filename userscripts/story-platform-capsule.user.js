@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.3.2
+// @version      0.3.3
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -172,9 +172,39 @@
       return key;
     }
 
+    function measureSubDockClearance() {
+      try {
+        const vh = window.innerHeight || 0;
+        if (!vh) return 0;
+        const dock = document.getElementById('agy-cream-qr-dock') || document.querySelector('[data-agy-qr-dock], .agy-qr-dock');
+        if (dock) {
+          const r = dock.getBoundingClientRect();
+          if (r.height > 0 && r.top > vh * 0.35 && r.top < vh) {
+            return Math.round(vh - r.top);
+          }
+        }
+        const inputs = document.querySelectorAll('textarea, [contenteditable="true"][role="textbox"], [contenteditable="true"]');
+        let maxClearance = 0;
+        for (const el of inputs) {
+          const r = el.getBoundingClientRect();
+          if (r.width >= 160 && r.height >= 18 && r.top > vh * 0.45 && r.top < vh) {
+            const c = Math.round(vh - r.top + 48);
+            if (c > maxClearance) maxClearance = c;
+          }
+        }
+        return maxClearance;
+      } catch {
+        return 0;
+      }
+    }
+
     function notifyTopHello(floorCount) {
       try {
-        window.top.postMessage({ type: 'sp-tts-sub-hello', floorCount }, '*');
+        window.top.postMessage({
+          type: 'sp-tts-sub-hello',
+          floorCount,
+          dockClearance: measureSubDockClearance(),
+        }, '*');
       } catch { /* ignore */ }
     }
 
@@ -712,9 +742,13 @@
     editingSegIdx: -1,
     creatingVoiceChar: false,
     subframeFloorCount: 0,
+    panelOpen: false,
+    dockClearance: 146,
   };
 
   let ttsSubframeWin = null;
+  let lastTtsDockActionTs = 0;
+  let ttsFabBtn = null;
 
   let ttsAudioEl = null;
   let ttsActiveBlobUrl = '';
@@ -1397,9 +1431,11 @@
       ttsState.currentIndex = -1;
       ttsState.playlistOpen = false;
       ttsState.editingSegIdx = -1;
+      ttsState.panelOpen = false;
     }
     syncTtsFloorButtons();
     renderTtsMiniPlayer();
+    registerWithQrDock();
   }
 
   function prefetchNextSegments(fromIndex, sessionId) {
@@ -1468,6 +1504,7 @@
         : (err?.message || '语音合成失败');
       ttsState.status = 'error';
       ttsState.errorText = msg;
+      ttsState.panelOpen = true;
       renderTtsMiniPlayer();
       syncTtsFloorButtons();
       showToast(msg);
@@ -1890,20 +1927,7 @@
     }
   }
 
-  function registerWithQrDock() {
-    const pendingOutfits = Array.isArray(state.data?.candidates)
-      ? state.data.candidates.filter((c) => c.status === 'pending').length
-      : 0;
-    const payload = {
-      type: 'agy-qr-dock-register',
-      id: 'story-platform',
-      label: '月台',
-      title: '故事月台',
-      order: 35,
-      online: Boolean(state.bridgeWin),
-      badge: pendingOutfits,
-      icon: '',
-    };
+  function postQrDockRegister(payload) {
     try { PAGE_WIN.postMessage(payload, '*'); } catch { /* ignore */ }
     if (HAS_UNSAFE_WIN) {
       try { window.postMessage(payload, '*'); } catch { /* ignore */ }
@@ -1913,6 +1937,44 @@
         state.qrDockWin.postMessage(payload, '*');
       }
     } catch { /* ignore */ }
+  }
+
+  function buildTtsDockLabel() {
+    if (ttsState.status === 'idle' || !ttsState.segments.length) return '朗读';
+    const cur = Math.min(ttsState.segments.length, Math.max(1, ttsState.currentIndex + 1));
+    const total = ttsState.segments.length;
+    if (ttsState.status === 'loading') return `合成 ${cur}/${total}`;
+    if (ttsState.status === 'paused') return `暂停 ${cur}/${total}`;
+    if (ttsState.status === 'error') return '朗读异常';
+    return `朗读 ${cur}/${total}`;
+  }
+
+  function registerWithQrDock() {
+    const pendingOutfits = Array.isArray(state.data?.candidates)
+      ? state.data.candidates.filter((c) => c.status === 'pending').length
+      : 0;
+    postQrDockRegister({
+      type: 'agy-qr-dock-register',
+      id: 'story-platform',
+      label: '月台',
+      title: '故事月台',
+      order: 35,
+      online: Boolean(state.bridgeWin),
+      badge: pendingOutfits,
+      icon: '',
+    });
+    const ttsActive = ttsState.status !== 'idle' && ttsState.segments.length > 0;
+    const ttsReady = Boolean(ttsState.config.baseUrl && ttsState.config.apiKey);
+    postQrDockRegister({
+      type: 'agy-qr-dock-register',
+      id: 'story-platform-tts',
+      label: buildTtsDockLabel(),
+      title: '语音朗读控制',
+      order: 36,
+      online: ttsActive || ttsReady,
+      badge: 0,
+      icon: '',
+    });
   }
 
   function queryQrDockStatus() {
@@ -2217,10 +2279,32 @@
   }
 
   function syncFabVisibility() {
-    if (!fabBtn) return;
-    fabBtn.style.display = state.qrDockActive ? 'none' : 'inline-flex';
-    const dot = shadowRoot?.getElementById('spFabDot');
-    if (dot) dot.classList.toggle('is-online', Boolean(state.bridgeWin));
+    if (fabBtn) {
+      fabBtn.style.display = state.qrDockActive ? 'none' : 'inline-flex';
+      const dot = shadowRoot?.getElementById('spFabDot');
+      if (dot) dot.classList.toggle('is-online', Boolean(state.bridgeWin));
+    }
+    if (ttsFabBtn) {
+      ttsFabBtn.style.display = state.qrDockActive ? 'none' : 'inline-flex';
+      const tDot = shadowRoot?.getElementById('spTtsFabDot');
+      const tLbl = shadowRoot?.getElementById('spTtsFabLbl');
+      const isOnline = (ttsState.status !== 'idle' && ttsState.segments.length > 0) || Boolean(ttsState.config.baseUrl && ttsState.config.apiKey);
+      if (tDot) tDot.classList.toggle('is-online', isOnline);
+      if (tLbl) tLbl.textContent = buildTtsDockLabel();
+    }
+  }
+
+  function toggleTtsPanel(force) {
+    ensureHostMounted();
+    const nextOpen = typeof force === 'boolean' ? force : !ttsState.panelOpen;
+    ttsState.panelOpen = nextOpen;
+    if (!nextOpen) {
+      ttsState.playlistOpen = false;
+      ttsState.editingSegIdx = -1;
+    } else if (state.open) {
+      toggleOpen(false);
+    }
+    renderTtsMiniPlayer();
   }
 
   function toggleOpen(force) {
@@ -2290,14 +2374,42 @@
   }
 
   function renderTtsMiniPlayer() {
+    registerWithQrDock();
+    syncFabVisibility();
     const host = shadowRoot?.getElementById('spTtsMiniHost');
     if (!host) return;
-    if (ttsState.status === 'idle' || !ttsState.segments.length) {
+    const clearance = Math.max(138, Number(ttsState.dockClearance || 146)) + 8;
+    host.style.bottom = `calc(${clearance}px + env(safe-area-inset-bottom, 0px))`;
+    if (!ttsState.panelOpen) {
       host.hidden = true;
       clearNode(host);
       return;
     }
     host.hidden = false;
+
+    const hasSession = ttsState.status !== 'idle' && ttsState.segments.length > 0;
+    if (!hasSession) {
+      const scopeLabel = ttsState.config.scope === 'dialogue' ? '仅台词' : '旁白+全文';
+      const totalFloors = findAiFloorElements().length || ttsState.subframeFloorCount || 0;
+      setNodeChildren(host,
+        h('div', { className: 'sp-tts-mini' },
+          h('div', { className: 'sp-tts-mini-top' },
+            h('span', { className: `sp-tts-mini-dot${(ttsState.config.baseUrl && ttsState.config.apiKey) ? ' is-playing' : ''}` }),
+            h('span', { className: 'sp-tts-mini-role' }, '语音朗读'),
+            h('span', { className: 'sp-tts-mini-meta' }, `${scopeLabel} · ${ttsState.config.speed}x`),
+            h('button', { type: 'button', className: 'sp-tts-mbtn is-text', 'data-mini-act': 'hide' }, '收起'),
+          ),
+          h('div', { className: 'sp-tts-mini-ops', style: { justifyContent: 'space-between' } },
+            h('button', { type: 'button', className: 'sp-tts-mbtn is-primary is-text', style: { flex: '1' }, 'data-mini-act': 'playLatest' },
+              totalFloors ? `朗读最新回复（共 ${totalFloors} 楼）` : '朗读最新回复',
+            ),
+            h('button', { type: 'button', className: 'sp-tts-mbtn is-text', 'data-mini-act': 'openSettings' }, '语音设置'),
+          ),
+        ),
+      );
+      return;
+    }
+
     const seg = ttsState.segments[ttsState.currentIndex] || ttsState.segments[0];
     const total = ttsState.segments.length;
     const idxShown = Math.min(total, Math.max(1, ttsState.currentIndex + 1));
@@ -2353,23 +2465,25 @@
     setNodeChildren(host,
       playlistNode,
       h('div', { className: 'sp-tts-mini' },
-        h('div', { className: 'sp-tts-mini-info', 'data-mini-toggle-list': '1' },
-          h('div', { className: 'sp-tts-mini-top' },
-            h('span', { className: `sp-tts-mini-dot is-${ttsState.status}` }),
-            h('span', { className: 'sp-tts-mini-role' }, speakerTag),
-            h('span', { className: 'sp-tts-mini-meta' }, `${statusLabel} ${idxShown}/${total}`),
-          ),
-          h('div', { className: `sp-tts-mini-line${ttsState.status === 'error' ? ' is-error' : ''}` }, previewLine),
+        h('div', { className: 'sp-tts-mini-top' },
+          h('span', { className: `sp-tts-mini-dot is-${ttsState.status}` }),
+          h('span', { className: 'sp-tts-mini-role' }, speakerTag),
+          h('span', { className: 'sp-tts-mini-meta' }, `${statusLabel} ${idxShown}/${total}`),
+          h('button', { type: 'button', className: 'igs-review-link is-primary', 'data-mini-act': 'openSettings' }, '设置'),
+          h('button', { type: 'button', className: 'sp-tts-mbtn is-text', 'data-mini-act': 'hide' }, '收起'),
         ),
+        ttsState.status === 'error'
+          ? h('div', { className: 'sp-tts-mini-line is-error' }, previewLine)
+          : null,
         h('div', { className: 'sp-tts-mini-ops' },
           h('button', { type: 'button', className: 'sp-tts-mbtn', 'data-mini-act': 'prev', disabled: ttsState.currentIndex <= 0, title: '上一句' }, '‹'),
-          h('button', { type: 'button', className: 'sp-tts-mbtn is-primary', 'data-mini-act': 'toggle', title: ttsState.status === 'playing' ? '暂停' : '播放' },
-            ttsState.status === 'playing' ? '停' : (ttsState.status === 'error' ? '重' : '播'),
+          h('button', { type: 'button', className: 'sp-tts-mbtn is-primary is-text', 'data-mini-act': 'toggle', title: ttsState.status === 'playing' ? '暂停' : '播放' },
+            ttsState.status === 'playing' ? '暂停' : (ttsState.status === 'error' ? '重试' : '继续'),
           ),
           h('button', { type: 'button', className: 'sp-tts-mbtn', 'data-mini-act': 'next', disabled: ttsState.currentIndex >= total - 1, title: '下一句' }, '›'),
           h('button', { type: 'button', className: 'sp-tts-mbtn is-text', 'data-mini-act': 'speed', title: '切换语速' }, `${ttsState.config.speed}x`),
-          h('button', { type: 'button', className: `sp-tts-mbtn is-text${ttsState.playlistOpen ? ' is-active' : ''}`, 'data-mini-act': 'list', title: '分句与角色纠错' }, '句'),
-          h('button', { type: 'button', className: 'sp-tts-mbtn', 'data-mini-act': 'close', title: '关闭朗读' }, '×'),
+          h('button', { type: 'button', className: `sp-tts-mbtn is-text${ttsState.playlistOpen ? ' is-active' : ''}`, 'data-mini-act': 'list', title: '分句与角色纠错' }, '分句'),
+          h('button', { type: 'button', className: 'sp-tts-mbtn is-text', 'data-mini-act': 'close', title: '停止朗读' }, '停止'),
         ),
       ),
     );
@@ -3348,7 +3462,8 @@
         .sp-tts-char-row { display:flex; flex-direction:column; gap:6px; padding:9px 10px; border:0; border-radius:6px; background:var(--igs-settings-field); }
         .sp-tts-char-row select { width:100%; height:32px; padding:0 9px; border:0; border-radius:6px; background:var(--igs-settings-raised); color:var(--igs-settings-ink); font:inherit; font-size:12.5px; outline:none; }
         .sp-tts-char-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12.5px; color:var(--igs-settings-ink); }
-        .sp-tts-mini-host { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(94px + env(safe-area-inset-bottom, 0px)); width:min(520px, calc(100vw - 20px)); z-index:4; pointer-events:auto; display:flex; flex-direction:column; gap:6px; }
+        .sp-tts-mini-host { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(154px + env(safe-area-inset-bottom, 0px)); width:min(520px, calc(100vw - 20px)); z-index:4; pointer-events:auto; display:flex; flex-direction:column; gap:6px; }
+        .sp-tts-fab { position:fixed; right:76px; bottom:calc(56px + env(safe-area-inset-bottom, 0px)); z-index:2; pointer-events:auto; display:inline-flex; align-items:center; gap:5px; border:0; background:var(--igs-settings-raised); color:var(--igs-settings-ink); border-radius:999px; padding:5px 11px; font:inherit; font-size:11.5px; font-weight:500; line-height:1.35; cursor:pointer; -webkit-tap-highlight-color:transparent; }
         .sp-tts-mini { display:flex; flex-direction:column; gap:7px; padding:9px 11px; border:0; border-radius:10px; background:var(--igs-settings-raised); color:var(--igs-settings-ink); }
         .sp-tts-mini-info { min-width:0; display:flex; flex-direction:column; gap:3px; cursor:pointer; }
         .sp-tts-mini-top { display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--igs-settings-ink-3); min-width:0; }
@@ -3455,6 +3570,10 @@
       h('span', { id: 'spFabDot', className: 'sp-fab-dot' }),
       h('span', null, '月台'),
     );
+    const ttsFabNode = h('button', { id: 'spTtsFab', className: 'sp-tts-fab', type: 'button' },
+      h('span', { id: 'spTtsFabDot', className: 'sp-fab-dot' }),
+      h('span', { id: 'spTtsFabLbl' }, '朗读'),
+    );
 
     const backdropNode = h('div', { id: 'spBackdrop', className: 'sp-backdrop' },
       h('div', { id: 'spSheet', className: 'igs-settings-shell', 'data-igs-nav': 'closed' },
@@ -3503,6 +3622,7 @@
 
     shadowRoot.appendChild(styleEl);
     shadowRoot.appendChild(fabNode);
+    shadowRoot.appendChild(ttsFabNode);
     shadowRoot.appendChild(ttsMiniHost);
     shadowRoot.appendChild(backdropNode);
     shadowRoot.appendChild(fileInput);
@@ -3512,6 +3632,7 @@
     applyThemeVars();
 
     fabBtn = fabNode;
+    ttsFabBtn = ttsFabNode;
     drawerBackdrop = backdropNode;
     makeFabDraggable(fabBtn);
     syncFabVisibility();
@@ -3519,6 +3640,9 @@
     fabBtn.addEventListener('click', () => {
       if (fabBtn._justDragged) return;
       toggleOpen();
+    });
+    ttsFabBtn.addEventListener('click', () => {
+      toggleTtsPanel();
     });
     shadowRoot.getElementById('spClose').addEventListener('click', () => toggleOpen(false));
     drawerBackdrop.addEventListener('click', (e) => { if (e.target === drawerBackdrop) toggleOpen(false); });
@@ -3738,6 +3862,18 @@
         if (act === 'next') { stepTtsSegment(1); return; }
         if (act === 'toggle') { toggleTtsPlayPause(); return; }
         if (act === 'close') { stopTtsPlayback(); return; }
+        if (act === 'hide') { toggleTtsPanel(false); return; }
+        if (act === 'playLatest') {
+          toggleTtsPanel(false);
+          requestLatestFloorPlayback();
+          return;
+        }
+        if (act === 'openSettings') {
+          toggleTtsPanel(false);
+          state.module = 'tts';
+          toggleOpen(true);
+          return;
+        }
         if (act === 'list') {
           ttsState.playlistOpen = !ttsState.playlistOpen;
           ttsState.editingSegIdx = -1;
@@ -4434,9 +4570,19 @@
       const now = Date.now();
       if (now - lastDockActionTs < 140) return;
       lastDockActionTs = now;
+      if (ttsState.panelOpen) toggleTtsPanel(false);
       if (d.action === 'open') toggleOpen(true);
       else if (d.action === 'close') toggleOpen(false);
       else toggleOpen();
+      return;
+    }
+    if (d.type === 'agy-qr-dock-action' && d.id === 'story-platform-tts') {
+      const now = Date.now();
+      if (now - lastTtsDockActionTs < 140) return;
+      lastTtsDockActionTs = now;
+      if (d.action === 'open') toggleTtsPanel(true);
+      else if (d.action === 'close') toggleTtsPanel(false);
+      else toggleTtsPanel();
       return;
     }
     if (d.type === 'story-platform-inline-viewport-request' || (d.type === 'agy-cream-theme-request' && d.app === 'story-platform-inline')) {
@@ -4489,7 +4635,10 @@
     if (d.type === 'sp-tts-sub-hello') {
       if (event.source && event.source !== window && event.source !== PAGE_WIN) ttsSubframeWin = event.source;
       ttsState.subframeFloorCount = Number(d.floorCount || 0);
+      const dc = Number(d.dockClearance || 0);
+      if (dc >= 90 && dc <= 360) ttsState.dockClearance = dc;
       broadcastTtsStateToSubframes();
+      if (ttsState.panelOpen) renderTtsMiniPlayer();
       if (state.open && state.module === 'tts' && state.ttsTab === 'play') renderDrawer();
       return;
     }
