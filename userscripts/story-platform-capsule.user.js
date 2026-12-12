@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.3.8
+// @version      0.3.9
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -845,15 +845,38 @@
     return normalizeTtsConfig(readStorageJson(TTS_CONFIG_KEY, TTS_DEFAULT_CONFIG));
   }
 
+  const TTS_UPDATED_AT_KEY = 'story_platform_tts_updated_at_v1';
   let ttsSyncFromBridgeLock = false;
+  let ttsLocalUpdatedAt = 0;
 
-  function pushTtsSharedToBridge(patch, voiceGenders = null) {
+  function hasMeaningfulTtsData(cfg, genders) {
+    if (!cfg || typeof cfg !== 'object') return false;
+    if (cfg.baseUrl || cfg.panelUrl || cfg.apiKey || cfg.narratorVoice || cfg.defaultDialogueVoice || cfg.userCharacterName || cfg.userVoice || cfg.lexicon) {
+      return true;
+    }
+    if (cfg.characterVoices && Object.keys(cfg.characterVoices).length > 0) return true;
+    if (genders && Object.keys(genders).length > 0) return true;
+    return false;
+  }
+
+  function readLocalTtsUpdatedAt(cfg, genders) {
+    const saved = Number(readStorageJson(TTS_UPDATED_AT_KEY, 0) || 0);
+    if (saved > 0) return saved;
+    return hasMeaningfulTtsData(cfg, genders) ? 1 : 0;
+  }
+
+  function writeLocalTtsUpdatedAt(ts) {
+    ttsLocalUpdatedAt = Math.max(0, Number(ts || 0));
+    writeStorageJson(TTS_UPDATED_AT_KEY, ttsLocalUpdatedAt);
+  }
+
+  function pushTtsToBridge(patch, voiceGenders = null) {
     if (ttsSyncFromBridgeLock || !state.bridgeWin) return;
     const allowedKeys = [
-      'enabled', 'hideSpeakerTags', 'apiFormat', 'responseFormat', 'scope',
-      'autoPlay', 'readUserDialogue', 'speed', 'maxSegmentChars',
-      'narratorVoice', 'defaultDialogueVoice', 'userCharacterName', 'userVoice',
-      'characterVoices', 'lexicon', 'cacheMax',
+      'enabled', 'hideSpeakerTags', 'baseUrl', 'panelUrl', 'apiFormat', 'apiKey',
+      'responseFormat', 'scope', 'autoPlay', 'readUserDialogue', 'speed',
+      'maxSegmentChars', 'narratorVoice', 'defaultDialogueVoice',
+      'userCharacterName', 'userVoice', 'characterVoices', 'lexicon', 'cacheMax',
     ];
     const safePatch = {};
     if (patch && typeof patch === 'object') {
@@ -865,36 +888,53 @@
     sendBridgeAction('saveTtsConfig', {
       patch: safePatch,
       ...(voiceGenders ? { voiceGenders } : {}),
-    }, 8000).catch(() => {});
+    }, 8000).then((res) => {
+      if (res?.tts?.updatedAt) writeLocalTtsUpdatedAt(res.tts.updatedAt);
+    }).catch(() => {});
   }
 
   function mergeTtsFromDesktopBridge(remoteTts) {
     if (!remoteTts || typeof remoteTts !== 'object') return;
+    const remoteTs = Number(remoteTts.updatedAt || 0);
+    const localTs = ttsLocalUpdatedAt || readLocalTtsUpdatedAt(ttsState.config, ttsState.voiceGenders);
+    ttsLocalUpdatedAt = localTs;
+
+    // 情况 1：桌面端为空或落后于网页端，由网页端把已有配置同步回写给桌面端
+    if (localTs > remoteTs && hasMeaningfulTtsData(ttsState.config, ttsState.voiceGenders)) {
+      pushTtsToBridge(ttsState.config, ttsState.voiceGenders);
+      return;
+    }
+
+    // 情况 2：两边都从未配置过
+    if (remoteTs === 0 && localTs === 0) {
+      if (!ttsState.voices.length && Array.isArray(remoteTts.voices) && remoteTts.voices.length) {
+        ttsState.voices = remoteTts.voices;
+        writeStorageJson(TTS_VOICES_KEY, remoteTts.voices);
+      }
+      return;
+    }
+
+    // 情况 3：桌面端更新（remoteTs >= localTs），同步到网页端；若本地有密钥而远端缺密钥则顺手补回远端
     ttsSyncFromBridgeLock = true;
+    let needBackfillSecrets = null;
     try {
       const rCfg = remoteTts.config;
       if (rCfg && typeof rCfg === 'object') {
         const cur = ttsState.config;
         const merged = normalizeTtsConfig({
           ...cur,
-          enabled: rCfg.enabled !== undefined ? rCfg.enabled : cur.enabled,
-          hideSpeakerTags: rCfg.hideSpeakerTags !== undefined ? rCfg.hideSpeakerTags : cur.hideSpeakerTags,
-          apiFormat: rCfg.apiFormat || cur.apiFormat,
-          responseFormat: rCfg.responseFormat || cur.responseFormat,
-          scope: rCfg.scope || cur.scope,
-          readUserDialogue: rCfg.readUserDialogue !== undefined ? rCfg.readUserDialogue : cur.readUserDialogue,
-          speed: rCfg.speed || cur.speed,
-          maxSegmentChars: rCfg.maxSegmentChars || cur.maxSegmentChars,
-          narratorVoice: rCfg.narratorVoice !== undefined ? rCfg.narratorVoice : cur.narratorVoice,
-          defaultDialogueVoice: rCfg.defaultDialogueVoice !== undefined ? rCfg.defaultDialogueVoice : cur.defaultDialogueVoice,
-          userCharacterName: rCfg.userCharacterName !== undefined ? rCfg.userCharacterName : cur.userCharacterName,
-          userVoice: rCfg.userVoice !== undefined ? rCfg.userVoice : cur.userVoice,
-          characterVoices: rCfg.characterVoices && typeof rCfg.characterVoices === 'object' ? rCfg.characterVoices : cur.characterVoices,
-          lexicon: rCfg.lexicon !== undefined ? rCfg.lexicon : cur.lexicon,
-          baseUrl: cur.baseUrl || rCfg.baseUrl || '',
-          panelUrl: cur.panelUrl || rCfg.panelUrl || '',
-          apiKey: cur.apiKey || rCfg.apiKey || '',
+          ...rCfg,
+          baseUrl: rCfg.baseUrl || cur.baseUrl || '',
+          panelUrl: rCfg.panelUrl || cur.panelUrl || '',
+          apiKey: rCfg.apiKey || cur.apiKey || '',
         });
+        if ((!rCfg.baseUrl && cur.baseUrl) || (!rCfg.apiKey && cur.apiKey) || (!rCfg.panelUrl && cur.panelUrl)) {
+          needBackfillSecrets = {
+            baseUrl: merged.baseUrl,
+            panelUrl: merged.panelUrl,
+            apiKey: merged.apiKey,
+          };
+        }
         const changed = JSON.stringify(merged) !== JSON.stringify(cur);
         if (changed) {
           ttsState.config = merged;
@@ -910,12 +950,16 @@
           writeStorageJson(TTS_GENDER_MAP_KEY, nextG);
         }
       }
-      if (!ttsState.voices.length && Array.isArray(remoteTts.voices) && remoteTts.voices.length) {
+      if (Array.isArray(remoteTts.voices) && remoteTts.voices.length && !ttsState.voices.length) {
         ttsState.voices = remoteTts.voices;
         writeStorageJson(TTS_VOICES_KEY, remoteTts.voices);
       }
+      if (remoteTs > localTs) writeLocalTtsUpdatedAt(remoteTs);
     } finally {
       ttsSyncFromBridgeLock = false;
+    }
+    if (needBackfillSecrets) {
+      pushTtsToBridge(needBackfillSecrets);
     }
   }
 
@@ -923,12 +967,13 @@
     const next = normalizeTtsConfig({ ...ttsState.config, ...(patch || {}) });
     ttsState.config = next;
     writeStorageJson(TTS_CONFIG_KEY, next);
+    if (!ttsSyncFromBridgeLock) writeLocalTtsUpdatedAt(Date.now());
     if (ttsAudioEl) {
       try { ttsAudioEl.playbackRate = next.speed; } catch { /* ignore */ }
     }
     syncTtsFloorButtons();
     renderTtsMiniPlayer();
-    pushTtsSharedToBridge(patch);
+    pushTtsToBridge(patch);
     return next;
   }
 
@@ -1177,7 +1222,8 @@
     const nextMap = { ...(ttsState.voiceGenders || {}), [voiceId]: next };
     ttsState.voiceGenders = nextMap;
     writeStorageJson(TTS_GENDER_MAP_KEY, nextMap);
-    pushTtsSharedToBridge(null, { [voiceId]: next });
+    writeLocalTtsUpdatedAt(Date.now());
+    pushTtsToBridge(null, { [voiceId]: next });
     return next;
   }
 
