@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.3.6
+// @version      0.3.7
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -27,6 +27,140 @@
   if (IS_MCP_APP_FRAME) return;
 
   // =========================================================================
+  // 说话人标记共享解析与可视化隐藏（顶层与聊天子帧共用，可逆且不丢说话人）
+  // =========================================================================
+  const SP_TAG_DETECT_RE = /\[(?:igs-(?:char|thought):|[^\]\[\r\n]{1,28}\][ \t]*[“「『"])/i;
+  const SP_IGS_TAG_RE = /\[igs-(char|thought):([^\[\]\r\n]+)\]/gi;
+  const SP_IGS_STREAM_TAIL_RE = /\[igs-(char|thought):[^\]|\r\n]+(?:\|[^\]|\r\n]*)?\|([^\[\]\r\n]*)$/i;
+  const SP_PREFIX_HIDE_RE = /\[([^\[\]\r\n]{1,28})\][ \t]*(?=[“「『"])/g;
+  const SP_NODE_SKIP_SEL = '[data-sp-tts-bar], [data-ag-rewrite-ignore], pre, code, details, button, svg, style, script, iframe, nav, aside, textarea, input';
+
+  function isLikelySpeakerBracket(inner) {
+    const s = String(inner || '').trim();
+    if (!s || s.length > 28) return false;
+    if (/^\d+$/.test(s)) return false;
+    if (/https?:\/\/|www\.|mailto:/i.test(s)) return false;
+    if (/^igs-/i.test(s)) return false;
+    return true;
+  }
+
+  function wrapQuoteIfNeeded(text, openQ, closeQ) {
+    const t = String(text || '').trim();
+    if (!t) return '';
+    if (/^[“「『"]/.test(t) && /[”」』"]$/.test(t)) return t;
+    return `${openQ}${t}${closeQ}`;
+  }
+
+  function stripSpeakerMarkupForDisplay(raw) {
+    let out = String(raw ?? '');
+    if (!out || out.indexOf('[') < 0) return out;
+    out = out.replace(SP_IGS_TAG_RE, (full, kind, body) => {
+      const parts = String(body || '').split('|');
+      if (parts.length < 2) return full;
+      const spoken = parts[parts.length - 1].trim();
+      if (!spoken) return '';
+      const isThought = String(kind || '').toLowerCase() === 'thought';
+      return wrapQuoteIfNeeded(spoken, isThought ? '『' : '“', isThought ? '』' : '”');
+    });
+    out = out.replace(SP_IGS_STREAM_TAIL_RE, (_, kind, partial) => {
+      const isThought = String(kind || '').toLowerCase() === 'thought';
+      const openQ = isThought ? '『' : '“';
+      const p = String(partial || '');
+      return /^[“「『"]/.test(p) ? p : `${openQ}${p}`;
+    });
+    out = out.replace(SP_PREFIX_HIDE_RE, (full, inner) => (isLikelySpeakerBracket(inner) ? '' : full));
+    return out;
+  }
+
+  function processFloorSpeakerTags(floorEl, hideTags, rawTextMap) {
+    if (!floorEl || !floorEl.isConnected) return;
+    const walker = document.createTreeWalker(floorEl, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest(SP_NODE_SKIP_SEL)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let node;
+    while ((node = walker.nextNode())) {
+      const cur = node.nodeValue || '';
+      let rec = rawTextMap.get(node);
+      if (!rec) {
+        if (!cur || !SP_TAG_DETECT_RE.test(cur)) continue;
+        rec = { raw: cur, rendered: cur };
+        rawTextMap.set(node, rec);
+      } else if (cur !== rec.rendered) {
+        rec.raw = cur;
+        rec.rendered = cur;
+      }
+      const nextText = hideTags ? stripSpeakerMarkupForDisplay(rec.raw) : rec.raw;
+      if (node.nodeValue !== nextText) {
+        rec.rendered = nextText;
+        node.nodeValue = nextText;
+      }
+    }
+  }
+
+  function readRawTextFromElement(el, rawTextMap) {
+    if (!el) return '';
+    let out = '';
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const rec = rawTextMap.get(node);
+        if (rec) {
+          const cur = node.nodeValue || '';
+          if (cur !== rec.rendered) {
+            rec.raw = cur;
+            rec.rendered = cur;
+          }
+          out += rec.raw;
+        } else {
+          out += node.nodeValue || '';
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node.matches && node.matches(SP_NODE_SKIP_SEL)) return;
+      if (node.tagName === 'BR') {
+        out += '\n';
+        return;
+      }
+      for (let child = node.firstChild; child; child = child.nextSibling) {
+        walk(child);
+      }
+    };
+    walk(el);
+    return out;
+  }
+
+  function extractRawParagraphsFromFloor(floorEl, rawTextMap) {
+    if (!floorEl) return [];
+    const blocks = Array.from(floorEl.querySelectorAll('p, li, blockquote, h1, h2, h3, h4'))
+      .filter((b) => !b.closest(SP_NODE_SKIP_SEL));
+    const paras = [];
+    const seen = new Set();
+    if (blocks.length) {
+      for (const b of blocks) {
+        if (blocks.some((other) => other !== b && other.contains(b))) continue;
+        const txt = readRawTextFromElement(b, rawTextMap).trim();
+        if (txt && !seen.has(txt)) {
+          seen.add(txt);
+          paras.push(txt);
+        }
+      }
+    } else {
+      const raw = readRawTextFromElement(floorEl, rawTextMap).trim();
+      for (const line of raw.split(/\n+/)) {
+        const t = line.trim();
+        if (t) paras.push(t);
+      }
+    }
+    return paras;
+  }
+
+  // =========================================================================
   // 聊天子帧轻量挂载器（antigravity 网页端正文位于子 iframe 内）
   // =========================================================================
   if (!IS_TOP) {
@@ -36,11 +170,13 @@
     const SUB_STYLE_ID = 'sp-tts-page-style';
     const SUB_CONFIG_KEY = 'story_platform_tts_config_v1';
     let subEnabled = true;
+    let subHideTags = true;
     try {
       const saved = typeof GM_getValue === 'function' ? GM_getValue(SUB_CONFIG_KEY, null) : null;
       if (saved) {
         const parsed = typeof saved === 'string' ? JSON.parse(saved) : saved;
         if (parsed && parsed.enabled === false) subEnabled = false;
+        if (parsed && parsed.hideSpeakerTags === false) subHideTags = false;
       }
     } catch { /* ignore */ }
 
@@ -52,6 +188,7 @@
     };
     const subFloorIdMap = new WeakMap();
     const subFloorBarMap = new WeakMap();
+    const subRawTextMap = new WeakMap();
     let subFloorSeq = 0;
     let lastReportedCount = -1;
     let subScanTimer = null;
@@ -141,26 +278,21 @@
     }
 
     function extractSubParagraphs(floorEl) {
-      if (!floorEl) return [];
-      const clone = floorEl.cloneNode(true);
-      clone.querySelectorAll('[data-sp-tts-bar], [data-ag-rewrite-ignore], pre, code, details, button, svg, style, script, iframe, nav, aside').forEach((n) => n.remove());
-      const blocks = Array.from(clone.querySelectorAll('p, li, blockquote, h1, h2, h3, h4'));
-      const paras = [];
-      const seen = new Set();
-      if (blocks.length) {
-        for (const b of blocks) {
-          if (blocks.some((other) => other !== b && other.contains(b))) continue;
-          const txt = String(b.innerText || b.textContent || '').trim();
-          if (txt && !seen.has(txt)) { seen.add(txt); paras.push(txt); }
-        }
-      } else {
-        const raw = String(clone.innerText || clone.textContent || '').trim();
-        for (const line of raw.split(/\n+/)) {
-          const t = line.trim();
-          if (t) paras.push(t);
-        }
-      }
-      return paras;
+      return extractRawParagraphsFromFloor(floorEl, subRawTextMap);
+    }
+
+    function syncSubQrDockTtsPill() {
+      try {
+        const dock = document.getElementById('agy-cream-qr-dock') || document.querySelector('[data-agy-qr-dock], .agy-qr-dock');
+        if (!dock) return;
+        dock.querySelectorAll('button[title="语音朗读控制"]').forEach((btn) => {
+          if (subEnabled) {
+            btn.style.setProperty('display', 'inline-flex', 'important');
+          } else {
+            btn.style.setProperty('display', 'none', 'important');
+          }
+        });
+      } catch { /* ignore */ }
     }
 
     function getSubFloorKey(el) {
@@ -209,12 +341,16 @@
     }
 
     function syncSubFloorBars() {
+      syncSubQrDockTtsPill();
+      const floors = findSubAiFloors();
+      for (const el of floors) {
+        processFloorSpeakerTags(el, subHideTags, subRawTextMap);
+      }
       if (!subEnabled) {
         document.querySelectorAll('[data-sp-tts-bar="1"]').forEach((n) => n.remove());
         return;
       }
       ensureSubStyle();
-      const floors = findSubAiFloors();
       if (floors.length !== lastReportedCount) {
         lastReportedCount = floors.length;
         notifyTopHello(floors.length);
@@ -299,6 +435,7 @@
       if (!d || typeof d !== 'object') return;
       if (d.type === 'sp-tts-sub-sync') {
         if (typeof d.enabled === 'boolean') subEnabled = d.enabled;
+        if (typeof d.hideSpeakerTags === 'boolean') subHideTags = d.hideSpeakerTags;
         if (d.themeVars) applySubThemeVars(d.themeVars);
         subState.activeFloorKey = String(d.activeFloorKey || '');
         subState.status = String(d.status || 'idle');
@@ -324,8 +461,11 @@
     syncSubFloorBars();
     notifyTopHello(findSubAiFloors().length);
     try {
-      const obs = new MutationObserver(() => { if (subEnabled) scheduleSubScan(350); });
-      if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+      const obs = new MutationObserver(() => {
+        syncSubQrDockTtsPill();
+        scheduleSubScan(220);
+      });
+      if (document.body) obs.observe(document.body, { childList: true, subtree: true, characterData: true });
     } catch { /* ignore */ }
     [600, 1800, 4000].forEach((ms) => setTimeout(() => { syncSubFloorBars(); notifyTopHello(findSubAiFloors().length); }, ms));
     setInterval(() => { syncSubFloorBars(); }, 5000);
@@ -618,6 +758,7 @@
   const TTS_SPEED_STEPS = [0.85, 0.95, 1.0, 1.1, 1.2, 1.3];
   const TTS_DEFAULT_CONFIG = Object.freeze({
     enabled: true,
+    hideSpeakerTags: true,
     baseUrl: '',
     panelUrl: '',
     apiFormat: 'fish', // 'fish' | 'openai'
@@ -679,6 +820,7 @@
     }
     return {
       enabled: src.enabled !== false,
+      hideSpeakerTags: src.hideSpeakerTags !== false,
       baseUrl: String(src.baseUrl || '').trim().replace(/\/+$/, ''),
       panelUrl: String(src.panelUrl || '').trim(),
       apiFormat: src.apiFormat === 'openai' ? 'openai' : 'fish',
@@ -765,6 +907,7 @@
   let ttsFloorSeq = 0;
   const ttsFloorIdMap = new WeakMap();
   const ttsFloorBarMap = new WeakMap();
+  const ttsRawTextMap = new WeakMap();
   const ttsPrefetchTasks = new Map();
 
   function makeSpeakerSvg(size = 13) {
@@ -1284,50 +1427,85 @@
       .trim();
   }
 
+  function resolveExplicitSpeaker(rawName, known) {
+    const clean = String(rawName || '').trim();
+    const cfg = ttsState.config;
+    const uName = cfg.userCharacterName || String(state.data?.assets?.userCharacter || '').trim() || '主角';
+    if (!clean) return { speaker: '未指定', isUser: false };
+    if (clean === '你' || clean === '主角' || clean === '我' || (cfg.userCharacterName && clean === cfg.userCharacterName)) {
+      return { speaker: uName, isUser: true };
+    }
+    if (known.map.has(clean)) {
+      const entry = known.map.get(clean);
+      return { speaker: entry.name, isUser: Boolean(entry.isUser) };
+    }
+    for (const m of known.matchers) {
+      if (m.term === clean) {
+        return { speaker: m.entry.name, isUser: Boolean(m.entry.isUser) };
+      }
+    }
+    return { speaker: clean, isUser: false };
+  }
+
+  function parseExplicitHeader(rawHeader) {
+    let header = String(rawHeader || '').trim();
+    let isThought = false;
+    if (/(?:[·•|｜]\s*(?:心声|内心|独白|心理))$/.test(header)) {
+      isThought = true;
+      header = header.replace(/(?:[·•|｜]\s*(?:心声|内心|独白|心理))$/, '').trim();
+    }
+    if (header.includes('|') || header.includes('｜')) {
+      header = header.split(/[|｜]/)[0].trim();
+    }
+    return { name: header, isThought };
+  }
+
   function parseProseToTtsSegments(paragraphs) {
     const cfg = ttsState.config;
     const known = collectKnownCharacters();
+    const explicitRe = /\[igs-(char|thought):([^\[\]\r\n]+)\]|\[([^\[\]\r\n]{1,28})\][ \t]*(?:“([^”\r\n]{1,800})”|「([^」\r\n]{1,800})」|『([^』\r\n]{1,800})』|"([^"\r\n]{1,800})")/gi;
     const quoteRe = /(?:“([^”\n]{1,500})”|「([^」\n]{1,500})」|『([^』\n]{1,500})』)/g;
     const rawSegs = [];
     let lastDialogueSpeaker = '';
     let lastDialogueIsUser = false;
 
-    for (const rawPara of paragraphs) {
-      const para = cleanSpokenText(rawPara);
-      if (!para || !/[\p{L}\p{N}]/u.test(para)) continue;
+    const pushPlainSlice = (plainText, stateRef) => {
+      const slice = String(plainText || '').trim();
+      if (!slice || !/[\p{L}\p{N}]/u.test(slice)) return;
       quoteRe.lastIndex = 0;
-      let lastIdx = 0;
-      let m;
+      let qLast = 0;
+      let qm;
       const pieces = [];
-      while ((m = quoteRe.exec(para)) !== null) {
-        if (m.index > lastIdx) {
-          pieces.push({ kind: 'narration', text: para.slice(lastIdx, m.index).trim() });
+      while ((qm = quoteRe.exec(slice)) !== null) {
+        if (qm.index > qLast) {
+          pieces.push({ kind: 'narration', text: slice.slice(qLast, qm.index).trim() });
         }
-        const spoken = (m[1] || m[2] || m[3] || '').trim();
+        const spoken = (qm[1] || qm[2] || qm[3] || '').trim();
+        const isThoughtQuote = Boolean(qm[3]);
         if (spoken) {
-          pieces.push({ kind: 'dialogue', text: spoken, start: m.index, end: m.index + m[0].length });
+          pieces.push({
+            kind: isThoughtQuote ? 'thought' : 'dialogue',
+            isThought: isThoughtQuote,
+            text: spoken,
+            start: qm.index,
+            end: qm.index + qm[0].length,
+          });
         }
-        lastIdx = m.index + m[0].length;
+        qLast = qm.index + qm[0].length;
       }
-      if (lastIdx < para.length) {
-        pieces.push({ kind: 'narration', text: para.slice(lastIdx).trim() });
+      if (qLast < slice.length) {
+        pieces.push({ kind: 'narration', text: slice.slice(qLast).trim() });
       }
-      if (!pieces.length) continue;
-
-      let paraSpeaker = '';
-      let paraIsUser = false;
-      for (let i = 0; i < pieces.length; i += 1) {
-        const pc = pieces[i];
+      for (const pc of pieces) {
         if (!pc.text || !/[\p{L}\p{N}]/u.test(pc.text)) continue;
         if (pc.kind === 'narration') {
           if (cfg.scope === 'all') {
-            rawSegs.push({ kind: 'narration', speaker: '旁白', isUser: false, text: pc.text });
+            rawSegs.push({ kind: 'narration', isThought: false, speaker: '旁白', isUser: false, text: pc.text });
           }
           continue;
         }
-        // 台词说话人判定：先看引号前，再看引号紧后，再回退同段或上一位说话人
-        const beforeText = para.slice(Math.max(0, pc.start - 48), pc.start);
-        const afterText = para.slice(pc.end, Math.min(para.length, pc.end + 40));
+        const beforeText = slice.slice(Math.max(0, pc.start - 48), pc.start);
+        const afterText = slice.slice(pc.end, Math.min(slice.length, pc.end + 40));
         let hit = findSpeakerInContext(beforeText, known, true);
         if (!hit) hit = findSpeakerInContext(afterText, known, false);
         let speaker = '';
@@ -1335,13 +1513,13 @@
         if (hit) {
           speaker = hit.speaker;
           isUser = hit.isUser;
-          paraSpeaker = speaker;
-          paraIsUser = isUser;
+          stateRef.paraSpeaker = speaker;
+          stateRef.paraIsUser = isUser;
           lastDialogueSpeaker = speaker;
           lastDialogueIsUser = isUser;
-        } else if (paraSpeaker) {
-          speaker = paraSpeaker;
-          isUser = paraIsUser;
+        } else if (stateRef.paraSpeaker) {
+          speaker = stateRef.paraSpeaker;
+          isUser = stateRef.paraIsUser;
         } else if (lastDialogueSpeaker) {
           speaker = lastDialogueSpeaker;
           isUser = lastDialogueIsUser;
@@ -1350,7 +1528,81 @@
           isUser = false;
         }
         if (isUser && !cfg.readUserDialogue) continue;
-        rawSegs.push({ kind: 'dialogue', speaker, isUser, text: pc.text });
+        rawSegs.push({
+          kind: pc.isThought ? 'thought' : 'dialogue',
+          isThought: Boolean(pc.isThought),
+          speaker,
+          isUser,
+          text: pc.text,
+        });
+      }
+    };
+
+    for (const rawPara of paragraphs) {
+      const para = cleanSpokenText(rawPara);
+      if (!para || !/[\p{L}\p{N}]/u.test(para)) continue;
+      const stateRef = { paraSpeaker: '', paraIsUser: false };
+      explicitRe.lastIndex = 0;
+      let cursor = 0;
+      let em;
+      while ((em = explicitRe.exec(para)) !== null) {
+        if (em.index > cursor) {
+          pushPlainSlice(para.slice(cursor, em.index), stateRef);
+        }
+        if (em[1] && em[2]) {
+          // IGS 标签：[igs-char:角色|情绪|台词] 或 [igs-thought:角色|情绪|心里话]
+          const parts = String(em[2]).split('|');
+          const rawSpk = parts.length >= 2 ? parts[0].trim() : '';
+          const spoken = (parts.length >= 2 ? parts[parts.length - 1] : em[2])
+            .trim()
+            .replace(/^[“「『"]|[”」』"]$/g, '')
+            .trim();
+          const isThought = String(em[1]).toLowerCase() === 'thought';
+          if (spoken && /[\p{L}\p{N}]/u.test(spoken)) {
+            const resolved = resolveExplicitSpeaker(rawSpk, known);
+            stateRef.paraSpeaker = resolved.speaker;
+            stateRef.paraIsUser = resolved.isUser;
+            lastDialogueSpeaker = resolved.speaker;
+            lastDialogueIsUser = resolved.isUser;
+            if (!(resolved.isUser && !cfg.readUserDialogue)) {
+              rawSegs.push({
+                kind: isThought ? 'thought' : 'dialogue',
+                isThought,
+                speaker: resolved.speaker,
+                isUser: resolved.isUser,
+                text: spoken,
+              });
+            }
+          }
+        } else if (em[3] && isLikelySpeakerBracket(em[3])) {
+          // 精简前缀：[角色名]“台词” / [角色名]「台词」 / [角色名]『心里话』
+          const headerInfo = parseExplicitHeader(em[3]);
+          const spoken = String(em[4] || em[5] || em[6] || em[7] || '').trim();
+          const isThought = Boolean(em[6]) || headerInfo.isThought;
+          if (spoken && /[\p{L}\p{N}]/u.test(spoken)) {
+            const resolved = resolveExplicitSpeaker(headerInfo.name, known);
+            stateRef.paraSpeaker = resolved.speaker;
+            stateRef.paraIsUser = resolved.isUser;
+            lastDialogueSpeaker = resolved.speaker;
+            lastDialogueIsUser = resolved.isUser;
+            if (!(resolved.isUser && !cfg.readUserDialogue)) {
+              rawSegs.push({
+                kind: isThought ? 'thought' : 'dialogue',
+                isThought,
+                speaker: resolved.speaker,
+                isUser: resolved.isUser,
+                text: spoken,
+              });
+            }
+          }
+        } else {
+          // 非说话人方括号，退回普通切片处理
+          pushPlainSlice(em[0], stateRef);
+        }
+        cursor = em.index + em[0].length;
+      }
+      if (cursor < para.length) {
+        pushPlainSlice(para.slice(cursor), stateRef);
       }
     }
 
@@ -1361,6 +1613,7 @@
         const item = {
           id: finalSegs.length,
           kind: seg.kind,
+          isThought: Boolean(seg.isThought),
           speaker: seg.speaker,
           isUser: seg.isUser,
           text: ch,
@@ -1374,29 +1627,7 @@
   }
 
   function extractFloorParagraphs(floorEl) {
-    if (!floorEl) return [];
-    const clone = floorEl.cloneNode(true);
-    clone.querySelectorAll('[data-sp-tts-bar], [data-ag-rewrite-ignore], pre, code, details, button, svg, style, script, iframe, nav, aside').forEach((n) => n.remove());
-    const blocks = Array.from(clone.querySelectorAll('p, li, blockquote, h1, h2, h3, h4'));
-    const paras = [];
-    const seen = new Set();
-    if (blocks.length) {
-      for (const b of blocks) {
-        if (b.parentElement && blocks.some((other) => other !== b && other.contains(b))) continue;
-        const txt = String(b.innerText || b.textContent || '').trim();
-        if (txt && !seen.has(txt)) {
-          seen.add(txt);
-          paras.push(txt);
-        }
-      }
-    } else {
-      const raw = String(clone.innerText || clone.textContent || '').trim();
-      for (const line of raw.split(/\n+/)) {
-        const t = line.trim();
-        if (t) paras.push(t);
-      }
-    }
-    return paras;
+    return extractRawParagraphsFromFloor(floorEl, ttsRawTextMap);
   }
 
   // =========================================================================
@@ -1549,6 +1780,7 @@
       revokeActiveBlobUrl();
       ttsActiveBlobUrl = URL.createObjectURL(blob);
       audio.muted = false;
+      audio.volume = seg.isThought ? 0.7 : 1.0;
       audio.src = ttsActiveBlobUrl;
       audio.playbackRate = ttsState.config.speed || 1.0;
       try { audio.preservesPitch = true; } catch { /* ignore */ }
@@ -1661,6 +1893,7 @@
     const msg = {
       type: 'sp-tts-sub-sync',
       enabled: Boolean(ttsState.config.enabled),
+      hideSpeakerTags: ttsState.config.hideSpeakerTags !== false,
       themeVars: {
         '--sp-tts-field': tk.field,
         '--sp-tts-highlight': tk.highlight,
@@ -1795,12 +2028,15 @@
 
   function syncTtsFloorButtons() {
     broadcastTtsStateToSubframes();
+    const floors = findAiFloorElements();
+    for (const el of floors) {
+      processFloorSpeakerTags(el, ttsState.config.hideSpeakerTags !== false, ttsRawTextMap);
+    }
     if (!ttsState.config.enabled) {
       document.querySelectorAll('[data-sp-tts-bar="1"]').forEach((n) => n.remove());
       return;
     }
     ensureTtsPageStyle();
-    const floors = findAiFloorElements();
     for (const el of floors) {
       const fKey = getFloorKey(el);
       let bar = ttsFloorBarMap.get(el);
@@ -2051,18 +2287,20 @@
       badge: pendingOutfits,
       icon: '',
     });
-    const ttsActive = ttsState.status !== 'idle' && ttsState.segments.length > 0;
-    const ttsReady = Boolean(ttsState.config.baseUrl && ttsState.config.apiKey);
-    postQrDockRegister({
-      type: 'agy-qr-dock-register',
-      id: 'story-platform-tts',
-      label: buildTtsDockLabel(),
-      title: '语音朗读控制',
-      order: 36,
-      online: ttsActive || ttsReady,
-      badge: 0,
-      icon: '',
-    });
+    if (ttsState.config.enabled) {
+      const ttsActive = ttsState.status !== 'idle' && ttsState.segments.length > 0;
+      const ttsReady = Boolean(ttsState.config.baseUrl && ttsState.config.apiKey);
+      postQrDockRegister({
+        type: 'agy-qr-dock-register',
+        id: 'story-platform-tts',
+        label: buildTtsDockLabel(),
+        title: '语音朗读控制',
+        order: 36,
+        online: ttsActive || ttsReady,
+        badge: 0,
+        icon: '',
+      });
+    }
   }
 
   function queryQrDockStatus() {
@@ -2373,7 +2611,7 @@
       if (dot) dot.classList.toggle('is-online', Boolean(state.bridgeWin));
     }
     if (ttsFabBtn) {
-      ttsFabBtn.style.display = state.qrDockActive ? 'none' : 'inline-flex';
+      ttsFabBtn.style.display = (!ttsState.config.enabled || state.qrDockActive) ? 'none' : 'inline-flex';
       const tDot = shadowRoot?.getElementById('spTtsFabDot');
       const tLbl = shadowRoot?.getElementById('spTtsFabLbl');
       const isOnline = (ttsState.status !== 'idle' && ttsState.segments.length > 0) || Boolean(ttsState.config.baseUrl && ttsState.config.apiKey);
@@ -2669,7 +2907,9 @@
     const statusLabel = ttsState.status === 'loading'
       ? '合成中'
       : (ttsState.status === 'playing' ? '朗读中' : (ttsState.status === 'paused' ? '已暂停' : '异常'));
-    const speakerTag = seg?.kind === 'narration' ? '旁白' : (seg?.speaker || '角色');
+    const speakerTag = seg?.kind === 'narration'
+      ? '旁白'
+      : `${seg?.speaker || '角色'}${seg?.isThought ? ' · 心声' : ''}`;
     const previewLine = ttsState.status === 'error'
       ? (ttsState.errorText || '朗读失败，点击重试')
       : (seg?.text || '');
@@ -2685,7 +2925,9 @@
           h('div', { className: 'sp-tts-playlist-list' }, ttsState.segments.map((item, idx) => {
             const isCur = idx === ttsState.currentIndex;
             const isEdit = idx === ttsState.editingSegIdx;
-            const roleLabel = item.kind === 'narration' ? '旁白' : (item.speaker || '未指定');
+            const roleLabel = item.kind === 'narration'
+              ? '旁白'
+              : `${item.speaker || '未指定'}${item.isThought ? ' · 心声' : ''}`;
             return h('div', { className: `sp-tts-pl-row${isCur ? ' is-active' : ''}` },
               h('div', { className: 'sp-tts-pl-main' },
                 h('button', {
@@ -2837,7 +3079,7 @@
             h('div', { className: 'igs-source-filter-title' }, '语音朗读'),
             h('span', { className: 'igs-source-filter-note' }, readyText),
           ),
-          igsSwitchNode('ttsEnabled', cfg.enabled, '在每条回复下方显示「朗读」按钮'),
+          igsSwitchNode('ttsEnabled', cfg.enabled, '显示朗读按钮'),
           h('div', { className: 'igs-stats-hero-actions' },
             h('button', { id: 'ttsPlayLatest', className: 'igs-settings-action is-active', type: 'button' },
               totalFloors ? `朗读本页最新回复（共 ${totalFloors} 楼）` : '朗读本页最新回复',
@@ -2864,6 +3106,7 @@
               )),
             ),
           ),
+          igsSwitchNode('ttsHideTags', cfg.hideSpeakerTags !== false, '隐藏正文台词角色标记'),
           igsSwitchNode('ttsReadUser', cfg.readUserDialogue, '朗读主角（你）的台词'),
           h('div', { className: 'igs-source-filter-grid is-wide' },
             h('label', { className: 'igs-settings-field' },
@@ -4445,7 +4688,22 @@
           if (wrap) setNodeChildren(wrap, renderTtsVoiceCardsList());
           return;
         }
-        if (el.id === 'ttsEnabled') { saveTtsConfig({ enabled: Boolean(el.checked) }); showToast(el.checked ? '已开启回复朗读按钮' : '已隐藏回复朗读按钮'); return; }
+        if (el.id === 'ttsEnabled') {
+          const on = Boolean(el.checked);
+          if (!on) {
+            ttsState.panelOpen = false;
+            if (ttsState.status !== 'idle') stopTtsPlayback({ keepVisible: false });
+          }
+          saveTtsConfig({ enabled: on });
+          showToast(on ? '已显示朗读按钮' : '已隐藏朗读按钮');
+          return;
+        }
+        if (el.id === 'ttsHideTags') {
+          const hide = Boolean(el.checked);
+          saveTtsConfig({ hideSpeakerTags: hide });
+          showToast(hide ? '已隐藏正文台词标记' : '已显示原文台词标记');
+          return;
+        }
         if (el.id === 'ttsScope') { saveTtsConfig({ scope: el.value }); showToast(el.value === 'dialogue' ? '已设为仅朗读台词' : '已设为旁白+全文'); return; }
         if (el.id === 'ttsSpeed') { saveTtsConfig({ speed: Number(el.value) || 1.0 }); showToast(`语速已设为 ${el.value}x`); return; }
         if (el.id === 'ttsReadUser') { saveTtsConfig({ readUserDialogue: Boolean(el.checked) }); showToast('已保存'); return; }
@@ -5171,10 +5429,10 @@
   renderTtsMiniPlayer();
   try {
     const ttsObserver = new MutationObserver(() => {
-      if (ttsState.config.enabled) scheduleTtsFloorScan(360);
+      if (ttsState.config.enabled || ttsState.config.hideSpeakerTags !== false) scheduleTtsFloorScan(260);
     });
     if (document.body) {
-      ttsObserver.observe(document.body, { childList: true, subtree: true });
+      ttsObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
   } catch { /* ignore */ }
   [500, 1400, 3000, 6000].forEach((ms) => setTimeout(() => {
