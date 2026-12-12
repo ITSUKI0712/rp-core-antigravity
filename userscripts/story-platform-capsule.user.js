@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.3.7
+// @version      0.3.8
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -845,6 +845,80 @@
     return normalizeTtsConfig(readStorageJson(TTS_CONFIG_KEY, TTS_DEFAULT_CONFIG));
   }
 
+  let ttsSyncFromBridgeLock = false;
+
+  function pushTtsSharedToBridge(patch, voiceGenders = null) {
+    if (ttsSyncFromBridgeLock || !state.bridgeWin) return;
+    const allowedKeys = [
+      'enabled', 'hideSpeakerTags', 'apiFormat', 'responseFormat', 'scope',
+      'autoPlay', 'readUserDialogue', 'speed', 'maxSegmentChars',
+      'narratorVoice', 'defaultDialogueVoice', 'userCharacterName', 'userVoice',
+      'characterVoices', 'lexicon', 'cacheMax',
+    ];
+    const safePatch = {};
+    if (patch && typeof patch === 'object') {
+      for (const k of allowedKeys) {
+        if (patch[k] !== undefined) safePatch[k] = patch[k];
+      }
+    }
+    if (!Object.keys(safePatch).length && !voiceGenders) return;
+    sendBridgeAction('saveTtsConfig', {
+      patch: safePatch,
+      ...(voiceGenders ? { voiceGenders } : {}),
+    }, 8000).catch(() => {});
+  }
+
+  function mergeTtsFromDesktopBridge(remoteTts) {
+    if (!remoteTts || typeof remoteTts !== 'object') return;
+    ttsSyncFromBridgeLock = true;
+    try {
+      const rCfg = remoteTts.config;
+      if (rCfg && typeof rCfg === 'object') {
+        const cur = ttsState.config;
+        const merged = normalizeTtsConfig({
+          ...cur,
+          enabled: rCfg.enabled !== undefined ? rCfg.enabled : cur.enabled,
+          hideSpeakerTags: rCfg.hideSpeakerTags !== undefined ? rCfg.hideSpeakerTags : cur.hideSpeakerTags,
+          apiFormat: rCfg.apiFormat || cur.apiFormat,
+          responseFormat: rCfg.responseFormat || cur.responseFormat,
+          scope: rCfg.scope || cur.scope,
+          readUserDialogue: rCfg.readUserDialogue !== undefined ? rCfg.readUserDialogue : cur.readUserDialogue,
+          speed: rCfg.speed || cur.speed,
+          maxSegmentChars: rCfg.maxSegmentChars || cur.maxSegmentChars,
+          narratorVoice: rCfg.narratorVoice !== undefined ? rCfg.narratorVoice : cur.narratorVoice,
+          defaultDialogueVoice: rCfg.defaultDialogueVoice !== undefined ? rCfg.defaultDialogueVoice : cur.defaultDialogueVoice,
+          userCharacterName: rCfg.userCharacterName !== undefined ? rCfg.userCharacterName : cur.userCharacterName,
+          userVoice: rCfg.userVoice !== undefined ? rCfg.userVoice : cur.userVoice,
+          characterVoices: rCfg.characterVoices && typeof rCfg.characterVoices === 'object' ? rCfg.characterVoices : cur.characterVoices,
+          lexicon: rCfg.lexicon !== undefined ? rCfg.lexicon : cur.lexicon,
+          baseUrl: cur.baseUrl || rCfg.baseUrl || '',
+          panelUrl: cur.panelUrl || rCfg.panelUrl || '',
+          apiKey: cur.apiKey || rCfg.apiKey || '',
+        });
+        const changed = JSON.stringify(merged) !== JSON.stringify(cur);
+        if (changed) {
+          ttsState.config = merged;
+          writeStorageJson(TTS_CONFIG_KEY, merged);
+          syncTtsFloorButtons();
+          renderTtsMiniPlayer();
+        }
+      }
+      if (remoteTts.voiceGenders && typeof remoteTts.voiceGenders === 'object') {
+        const nextG = { ...(ttsState.voiceGenders || {}), ...remoteTts.voiceGenders };
+        if (JSON.stringify(nextG) !== JSON.stringify(ttsState.voiceGenders || {})) {
+          ttsState.voiceGenders = nextG;
+          writeStorageJson(TTS_GENDER_MAP_KEY, nextG);
+        }
+      }
+      if (!ttsState.voices.length && Array.isArray(remoteTts.voices) && remoteTts.voices.length) {
+        ttsState.voices = remoteTts.voices;
+        writeStorageJson(TTS_VOICES_KEY, remoteTts.voices);
+      }
+    } finally {
+      ttsSyncFromBridgeLock = false;
+    }
+  }
+
   function saveTtsConfig(patch) {
     const next = normalizeTtsConfig({ ...ttsState.config, ...(patch || {}) });
     ttsState.config = next;
@@ -854,6 +928,7 @@
     }
     syncTtsFloorButtons();
     renderTtsMiniPlayer();
+    pushTtsSharedToBridge(patch);
     return next;
   }
 
@@ -1102,6 +1177,7 @@
     const nextMap = { ...(ttsState.voiceGenders || {}), [voiceId]: next };
     ttsState.voiceGenders = nextMap;
     writeStorageJson(TTS_GENDER_MAP_KEY, nextMap);
+    pushTtsSharedToBridge(null, { [voiceId]: next });
     return next;
   }
 
@@ -5352,6 +5428,7 @@
       const hadData = Boolean(state.data);
       const nextSig = (() => { try { return JSON.stringify(d.state); } catch { return String(Date.now()); } })();
       state.data = d.state;
+      if (d.state?.tts) mergeTtsFromDesktopBridge(d.state.tts);
       syncFabVisibility();
       registerWithQrDock();
       const activeEl = shadowRoot?.activeElement;
