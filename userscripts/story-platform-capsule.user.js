@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.3.3
+// @version      0.3.4
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -724,6 +724,7 @@
     voices: loadCachedTtsVoices(),
     voicesLoading: false,
     voicesError: '',
+    voiceTierFilter: 'all', // 'all' | 'private' | 'public'
     voiceLangFilter: 'all',
     voiceSearch: '',
     previewText: '晚上好，外面的雨刚停，先把茶喝了吧。',
@@ -899,17 +900,40 @@
     ttsState.cacheCount = 0;
   }
 
+  function detectVoiceIsPrivate(v, tags) {
+    if (!v || typeof v !== 'object') return false;
+    if (v.isPrivate === true || v.is_private === true || v.private === true) return true;
+    const vis = String(v.visibility || v.tier || v.scope || v.source || '').trim().toLowerCase();
+    if (vis === 'private' || vis === 'personal' || vis === 'user' || vis === 'custom') return true;
+    if (vis && vis !== 'public' && vis !== 'global') return true;
+    const lowerTags = (tags || []).map((x) => String(x || '').toLowerCase());
+    if (lowerTags.some((t) => t === 'private' || t === 'personal' || t === 'custom' || t === '私有')) return true;
+    const authorId = String(v.author?._id || v.author?.id || '').trim().toLowerCase();
+    if (authorId && authorId !== 'local' && authorId !== 'public' && authorId !== 'system') return true;
+    return false;
+  }
+
   function normalizeVoiceList(raw) {
-    const arr = Array.isArray(raw)
-      ? raw
-      : (Array.isArray(raw?.voices) ? raw.voices : (Array.isArray(raw?.items) ? raw.items : (Array.isArray(raw?.data) ? raw.data : [])));
+    let arr = [];
+    if (Array.isArray(raw)) {
+      arr = raw;
+    } else if (raw && typeof raw === 'object') {
+      if (Array.isArray(raw.private) || Array.isArray(raw.public)) {
+        const priv = (raw.private || []).map((x) => ({ ...(x || {}), visibility: 'private' }));
+        const pub = (raw.public || []).map((x) => ({ ...(x || {}), visibility: x?.visibility || 'public' }));
+        arr = [...priv, ...pub];
+      } else {
+        arr = Array.isArray(raw.voices) ? raw.voices : (Array.isArray(raw.items) ? raw.items : (Array.isArray(raw.data) ? raw.data : []));
+      }
+    }
     const seen = new Set();
-    const out = [];
+    const privOut = [];
+    const pubOut = [];
     for (const v of arr) {
       const id = String(v?.id || v?._id || v?.voice_id || v?.reference_id || '').trim();
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      const title = String(v?.title || v?.name || id).trim();
+      const title = String(v?.title || v?.name || v?.display_name || id).trim();
       const description = String(v?.description || '').trim();
       const languages = Array.isArray(v?.languages)
         ? v.languages.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
@@ -917,10 +941,12 @@
       const tags = Array.isArray(v?.tags)
         ? v.tags.map((x) => String(x || '').trim()).filter(Boolean)
         : [];
-      const isPrivate = String(v?.visibility || '').toLowerCase() === 'private' || tags.includes('private');
-      out.push({ id, title, description, languages, tags, isPrivate });
+      const isPrivate = detectVoiceIsPrivate(v, tags);
+      const item = { id, title, description, languages, tags, isPrivate };
+      if (isPrivate) privOut.push(item);
+      else pubOut.push(item);
     }
-    return out;
+    return [...privOut, ...pubOut];
   }
 
   async function fetchTtsVoices({ silent = false } = {}) {
@@ -2360,13 +2386,30 @@
   function ttsVoiceOptionNodes(selectedId, emptyLabel = '跟随默认音色') {
     const out = [h('option', { value: '', selected: !selectedId }, emptyLabel)];
     const voices = ttsState.voices || [];
+    const privList = voices.filter((v) => v.isPrivate);
+    const pubList = voices.filter((v) => !v.isPrivate);
     let found = false;
-    for (const v of voices) {
+
+    const buildOpt = (v, prefix = '') => {
       const sel = selectedId && v.id === selectedId;
       if (sel) found = true;
       const langTag = v.languages?.[0] ? ` · ${v.languages[0].toUpperCase()}` : '';
-      out.push(h('option', { value: v.id, selected: Boolean(sel) }, `${v.title}${langTag}`));
+      return h('option', { value: v.id, selected: Boolean(sel) }, `${prefix}${v.title}${langTag}`);
+    };
+
+    if (privList.length && pubList.length) {
+      out.push(
+        h('optgroup', { label: `── 我的私有声音库（${privList.length}）──` }, privList.map((v) => buildOpt(v, '★ '))),
+        h('optgroup', { label: `── 公共声音库（${pubList.length}）──` }, pubList.map((v) => buildOpt(v, ''))),
+      );
+    } else if (privList.length) {
+      out.push(
+        h('optgroup', { label: `── 我的私有声音库（${privList.length}）──` }, privList.map((v) => buildOpt(v, '★ '))),
+      );
+    } else {
+      for (const v of pubList) out.push(buildOpt(v, ''));
     }
+
     if (selectedId && !found) {
       out.push(h('option', { value: selectedId, selected: true }, selectedId));
     }
@@ -2491,21 +2534,27 @@
 
   function renderTtsVoiceCardsList() {
     const voices = ttsState.voices || [];
+    const tier = ttsState.voiceTierFilter || 'all';
     const lang = ttsState.voiceLangFilter || 'all';
     const qText = String(ttsState.voiceSearch || '').trim().toLowerCase();
     const filtered = voices.filter((v) => {
+      if (tier === 'private' && !v.isPrivate) return false;
+      if (tier === 'public' && v.isPrivate) return false;
       if (lang !== 'all' && !(v.languages || []).includes(lang)) return false;
       if (!qText) return true;
       const hay = `${v.id} ${v.title} ${v.description} ${(v.tags || []).join(' ')}`.toLowerCase();
       return hay.includes(qText);
     });
     if (!filtered.length) {
-      return h('div', { className: 'igs-source-filter-note', style: { padding: '12px 4px', textAlign: 'center' } },
-        voices.length ? '没有找到匹配的音色' : (ttsState.voicesLoading ? '正在拉取在线声音库…' : '暂未拉取声音库，点右上角「刷新」即可加载'),
-      );
+      const emptyMsg = !voices.length
+        ? (ttsState.voicesLoading ? '正在拉取在线声音库…' : '暂未拉取声音库，点右上角「刷新」即可加载')
+        : (tier === 'private' && !voices.some((v) => v.isPrivate)
+          ? '当前账号下暂无私有音色（确认已填写 API Key 并刷新）'
+          : '没有找到匹配的音色');
+      return h('div', { className: 'igs-source-filter-note', style: { padding: '12px 4px', textAlign: 'center' } }, emptyMsg);
     }
     const cfg = ttsState.config;
-    return h('div', { className: 'sp-tts-voice-list' }, filtered.map((v) => {
+    const renderCard = (v) => {
       const isPreviewing = ttsState.previewingVoiceId === v.id;
       const isNarrator = cfg.narratorVoice === v.id;
       const isDefDlg = cfg.defaultDialogueVoice === v.id;
@@ -2514,8 +2563,8 @@
         h('div', { className: 'sp-tts-voice-head' },
           h('div', { className: 'sp-tts-voice-title' },
             h('b', null, v.title),
+            v.isPrivate ? h('span', { className: 'igs-scope-tag is-private' }, '私有') : h('span', { className: 'igs-scope-tag' }, '公共'),
             langBadge ? h('span', { className: 'igs-scope-tag' }, langBadge) : null,
-            v.isPrivate ? h('span', { className: 'igs-scope-tag' }, '私有') : null,
             isNarrator ? h('span', { className: 'igs-scope-tag' }, '旁白') : null,
             isDefDlg ? h('span', { className: 'igs-scope-tag' }, '默认台词') : null,
           ),
@@ -2532,7 +2581,20 @@
           h('button', { type: 'button', className: 'igs-review-link', 'data-tts-set-def-dlg': v.id }, '设为默认台词'),
         ),
       );
-    }));
+    };
+
+    const privCards = filtered.filter((v) => v.isPrivate);
+    const pubCards = filtered.filter((v) => !v.isPrivate);
+    const children = [];
+    if (tier === 'all' && privCards.length && pubCards.length) {
+      children.push(h('div', { className: 'sp-tts-voice-group-head' }, `我的私有声音库（${privCards.length}）`));
+      for (const v of privCards) children.push(renderCard(v));
+      children.push(h('div', { className: 'sp-tts-voice-group-head' }, `公共声音库（${pubCards.length}）`));
+      for (const v of pubCards) children.push(renderCard(v));
+    } else {
+      for (const v of [...privCards, ...pubCards]) children.push(renderCard(v));
+    }
+    return h('div', { className: 'sp-tts-voice-list' }, children);
   }
 
   function renderTtsDrawerBody() {
@@ -2669,7 +2731,10 @@
     }
 
     if (tab === 'voices') {
+      const tier = ttsState.voiceTierFilter || 'all';
       const lang = ttsState.voiceLangFilter || 'all';
+      const privCount = ttsState.voices.filter((v) => v.isPrivate).length;
+      const pubCount = ttsState.voices.length - privCount;
       return h('div', { className: 'igs-settings-grid' },
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
@@ -2686,7 +2751,16 @@
             h('input', { id: 'ttsPreviewText', value: ttsState.previewText, placeholder: '输入一句中文/日文/英文用来试听音色' }),
           ),
           h('div', { className: 'igs-segmented' },
-            [['all', '全部'], ['zh', '中文'], ['ja', '日文'], ['en', '英文']].map(([v, lbl]) =>
+            [
+              ['all', `全部 (${ttsState.voices.length})`],
+              ['private', `私有库 (${privCount})`],
+              ['public', `公共库 (${pubCount})`],
+            ].map(([v, lbl]) =>
+              h('button', { type: 'button', className: `igs-segmented-btn${tier === v ? ' is-active' : ''}`, 'data-tts-tier': v }, lbl),
+            ),
+          ),
+          h('div', { className: 'igs-segmented' },
+            [['all', '全部语种'], ['zh', '中文'], ['ja', '日文'], ['en', '英文']].map(([v, lbl]) =>
               h('button', { type: 'button', className: `igs-segmented-btn${lang === v ? ' is-active' : ''}`, 'data-tts-lang': v }, lbl),
             ),
           ),
@@ -3450,6 +3524,9 @@
         .igs-settings-result-main { font-weight:600; color:var(--igs-settings-ink); }
         .igs-settings-result.is-error .igs-settings-result-main { color:var(--igs-settings-danger); }
         .igs-scope-tag { display:inline-flex; align-items:center; height:18px; padding:0 6px; border-radius:4px; background:var(--igs-settings-highlight); color:var(--igs-settings-ink-3); font-size:10.5px; font-weight:500; margin-left:5px; vertical-align:middle; }
+        .igs-scope-tag.is-private { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); }
+        .sp-tts-voice-group-head { display:flex; align-items:center; gap:8px; padding:4px 2px 2px; font-size:11px; font-weight:600; color:var(--igs-settings-ink-3); }
+        .sp-tts-voice-group-head::after { content:""; flex:1; height:1px; background:var(--igs-settings-line-strong); }
         .igs-trait-chip.is-active .igs-scope-tag { background:rgba(255,255,255,.22); color:var(--igs-settings-on-accent); }
         .igs-field-head-row { display:flex; align-items:center; justify-content:space-between; gap:6px; }
         .igs-inline-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
@@ -4145,6 +4222,11 @@
               const list = await fetchTtsVoices();
               showToast(`已拉取 ${list.length} 个在线音色`);
             } catch (err) { showToast(err?.message || '拉取声音库失败'); }
+            return;
+          }
+          if (t.dataset.ttsTier) {
+            ttsState.voiceTierFilter = t.dataset.ttsTier;
+            renderDrawer();
             return;
           }
           if (t.dataset.ttsLang) {
