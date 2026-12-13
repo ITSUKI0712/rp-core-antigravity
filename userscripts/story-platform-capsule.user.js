@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.2
+// @version      0.4.3
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -4030,11 +4030,12 @@
       for (const [name, entry] of Object.entries(srcMap)) {
         const row = {
           name: String(entry?.name || name).trim(),
+          summary: String(entry?.summary || '').trim(),
           prompt: String(entry?.prompt ?? entry?.description ?? '').trim(),
           promptHalfBody: String(entry?.promptHalfBody ?? entry?.descriptionHalfBody ?? '').trim(),
           _scope: filter,
         };
-        if (q && !row.name.toLowerCase().includes(q) && !row.prompt.toLowerCase().includes(q)) continue;
+        if (q && !row.name.toLowerCase().includes(q) && !row.summary.toLowerCase().includes(q) && !row.prompt.toLowerCase().includes(q)) continue;
         outfits.push(row);
       }
       const activeName = state.editingOutfit && state.editingOutfit.origScope === filter && !state.creatingOutfit
@@ -4113,6 +4114,7 @@
             ),
           ),
           h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名称'), h('input', { id: 'mOwName', placeholder: '冬日大衣' })),
+          h('label', { className: 'igs-settings-field' }, h('span', null, '外观简述'), h('input', { id: 'mOwSummary', placeholder: '选填，简短写明款式颜色供正文参考，留空将自动提炼' })),
           h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mOwDesc', rows: 3 })),
           h('label', { className: 'igs-settings-field' }, h('span', null, '半身衣装'), h('textarea', { id: 'mOwHalf', rows: 2 })),
           h('div', { className: 'igs-settings-row' },
@@ -4144,6 +4146,7 @@
             ),
           ),
           h('label', { className: 'igs-settings-field' }, h('span', null, '衣装名称'), h('input', { id: 'mEditOwName', value: editing.name || '' })),
+          h('label', { className: 'igs-settings-field' }, h('span', null, '外观简述'), h('input', { id: 'mEditOwSummary', value: editing.summary || '', placeholder: '选填，简短写明款式颜色供正文参考，留空将自动提炼' })),
           h('label', { className: 'igs-settings-field' }, h('span', null, '完整衣装'), h('textarea', { id: 'mEditOwDesc', rows: 4, value: editing.description || '' })),
           h('label', { className: 'igs-settings-field' }, h('span', null, '半身衣装'), h('textarea', { id: 'mEditOwHalf', rows: 2, value: editing.descriptionHalfBody || '' })),
           h('div', { className: 'igs-settings-row' },
@@ -4777,6 +4780,7 @@
     function syncInlineOutfitDraftFromDom() {
       if (!state.editingOutfit) return;
       if (q('mEditOwName')) state.editingOutfit.name = q('mEditOwName').value;
+      if (q('mEditOwSummary')) state.editingOutfit.summary = q('mEditOwSummary').value;
       if (q('mEditOwDesc')) state.editingOutfit.description = q('mEditOwDesc').value;
       if (q('mEditOwHalf')) state.editingOutfit.descriptionHalfBody = q('mEditOwHalf').value;
     }
@@ -5587,6 +5591,7 @@
             origScope: pickScope,
             name: o.name || pickName,
             scope: pickScope,
+            summary: o.summary || '',
             description: o.prompt ?? o.description ?? '',
             descriptionHalfBody: o.promptHalfBody ?? o.descriptionHalfBody ?? '',
           };
@@ -5618,6 +5623,7 @@
             origScope: toScope,
             name: movedItem.name || movedName,
             scope: toScope,
+            summary: movedItem.summary || '',
             description: movedItem.prompt ?? movedItem.description ?? '',
             descriptionHalfBody: movedItem.promptHalfBody ?? movedItem.descriptionHalfBody ?? '',
           } : null;
@@ -5642,6 +5648,7 @@
             previousScope: orig.origScope,
             outfit: {
               name,
+              summary: q('mEditOwSummary')?.value.trim() || '',
               description: q('mEditOwDesc')?.value.trim() || '',
               descriptionHalfBody: q('mEditOwHalf')?.value.trim() || '',
             },
@@ -5652,6 +5659,7 @@
             origScope: targetScope,
             name,
             scope: targetScope,
+            summary: q('mEditOwSummary')?.value.trim() || '',
             description: q('mEditOwDesc')?.value.trim() || '',
             descriptionHalfBody: q('mEditOwHalf')?.value.trim() || '',
           };
@@ -5674,7 +5682,12 @@
           state.data = await sendBridgeAction('saveOutfit', {
             saveName,
             scope: targetScope,
-            outfit: { name, description: q('mOwDesc')?.value.trim() || '', descriptionHalfBody: q('mOwHalf')?.value.trim() || '' },
+            outfit: {
+              name,
+              summary: q('mOwSummary')?.value.trim() || '',
+              description: q('mOwDesc')?.value.trim() || '',
+              descriptionHalfBody: q('mOwHalf')?.value.trim() || '',
+            },
           });
           state.creatingOutfit = false;
           state.editingOutfit = null;
