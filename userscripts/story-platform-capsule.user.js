@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.5
+// @version      0.4.6
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -270,6 +270,8 @@
       status: 'idle',
       currentIndex: 0,
       total: 0,
+      capsuleShimmer: false,
+      capsuleDark: false,
     };
     const subFloorIdMap = new WeakMap();
     const subFloorBarMap = new WeakMap();
@@ -445,6 +447,33 @@
         .sp-tts-floor-btn:hover { background:var(--sp-tts-highlight, #E1DAC7); }
         .sp-tts-floor-btn.is-active { background:var(--sp-tts-accent, #768D71); color:var(--sp-tts-on-accent, #FFFFFF); }
         .sp-tts-floor-stop { display:inline-flex; align-items:center; justify-content:center; height:26px; padding:0 9px; border:0; border-radius:999px; background:var(--sp-tts-field, #E9E3D3); color:var(--sp-tts-ink-3, #788078); font:inherit; font-size:11.5px; cursor:pointer; }
+        .sp-tts-dock-sage-shimmer {
+          background-color:#eff3ec !important;
+          background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%) !important;
+          background-size:260% 100% !important;
+          color:#213021 !important;
+          font-weight:600 !important;
+          border:0 !important;
+          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite !important;
+        }
+        .sp-tts-dock-sage-shimmer.is-dark {
+          background-color:#28332a !important;
+          background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%) !important;
+          color:#F4F8F2 !important;
+          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite !important;
+        }
+        @keyframes spTtsSageFlow {
+          0% { background-position:220% 50%; }
+          100% { background-position:-40% 50%; }
+        }
+        @keyframes spTtsSageGlow {
+          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
+          50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
+        }
+        @keyframes spTtsSageGlowDark {
+          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
+          50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
+        }
       `;
       (document.head || document.documentElement).appendChild(st);
     }
@@ -498,14 +527,18 @@
 
     function syncSubQrDockTtsPill() {
       try {
+        ensureSubStyle();
         const dock = document.getElementById('agy-cream-qr-dock') || document.querySelector('[data-agy-qr-dock], .agy-qr-dock');
         if (!dock) return;
+        const shouldShow = subShowFloorButton || subAutoPlay || Boolean(subState.capsuleShimmer);
         dock.querySelectorAll('button[title="语音朗读控制"]').forEach((btn) => {
-          if (subShowFloorButton) {
+          if (shouldShow) {
             btn.style.setProperty('display', 'inline-flex', 'important');
           } else {
             btn.style.setProperty('display', 'none', 'important');
           }
+          btn.classList.toggle('sp-tts-dock-sage-shimmer', Boolean(subState.capsuleShimmer));
+          btn.classList.toggle('is-dark', Boolean(subState.capsuleDark));
         });
       } catch { /* ignore */ }
     }
@@ -660,7 +693,7 @@
       const d = event?.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'sp-tts-sub-sync') {
-        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}`;
+        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}|${d.capsuleShimmer}|${d.capsuleDark}`;
         if (sig === lastSubMsgSig && !d.themeVars) return;
         lastSubMsgSig = sig;
         if (typeof d.showFloorButton === 'boolean') subShowFloorButton = d.showFloorButton;
@@ -678,6 +711,8 @@
         subState.total = Number(d.total || 0);
         subState.readyCount = Number(d.readyCount || 0);
         subState.readyTarget = Number(d.readyTarget || 0);
+        subState.capsuleShimmer = Boolean(d.capsuleShimmer);
+        subState.capsuleDark = Boolean(d.capsuleDark);
         syncSubFloorBars();
         return;
       }
@@ -1290,6 +1325,7 @@
     // 播放与单路蓄水会话状态
     sessionId: 0,
     status: 'idle', // 'idle' | 'preparing' | 'loading' | 'playing' | 'paused' | 'ready' | 'error'
+    isAutoSession: false,
     errorText: '',
     floorEl: null,
     floorKey: '',
@@ -2148,6 +2184,7 @@
     }
     revokeActiveBlobUrl();
     ttsState.status = 'idle';
+    ttsState.isAutoSession = false;
     ttsState.errorText = '';
     ttsState.readyCount = 0;
     ttsState.readyTarget = 1;
@@ -2560,6 +2597,7 @@
     if (floorEl) topBaselineFloors.add(floorEl);
     const sid = ++ttsState.sessionId;
     ttsPrefetchTasks.clear();
+    ttsState.isAutoSession = isAuto;
     ttsState.floorEl = floorEl;
     ttsState.floorKey = fKey || `floor_${Date.now()}`;
     ttsState.segments = segments;
@@ -2573,6 +2611,7 @@
       : (cfg.bufferMode === 'stream' ? 1 : Math.min(segments.length, Math.max(2, Math.min(5, Number(cfg.bufferCount || 3)))));
     ttsState.status = target > 1 ? 'preparing' : 'loading';
     if (isAuto || (cfg.bufferMode === 'full' && target > 1)) ttsState.panelOpen = true;
+    if (isAuto) showToast('已检测到新正文，正在自动准备朗读…');
     renderTtsMiniPlayer();
     syncTtsFloorButtons();
     startContinuousTtsSynthesis(0, sid, target);
@@ -2611,6 +2650,8 @@
       total: ttsState.segments.length,
       readyCount: ttsState.readyCount || 0,
       readyTarget: ttsState.readyTarget || 0,
+      capsuleShimmer: isTtsCapsuleShimmerActive(),
+      capsuleDark: state.tokens?.mode === 'dark',
     };
     if (ttsSubframeWin) {
       try { ttsSubframeWin.postMessage(msg, '*'); } catch { ttsSubframeWin = null; }
@@ -2728,6 +2769,33 @@
         .sp-tts-floor-btn:hover { background:var(--sp-tts-highlight, #E1DAC7); }
         .sp-tts-floor-btn.is-active { background:var(--sp-tts-accent, #768D71); color:var(--sp-tts-on-accent, #FFFFFF); }
         .sp-tts-floor-stop { display:inline-flex; align-items:center; justify-content:center; height:26px; padding:0 9px; border:0; border-radius:999px; background:var(--sp-tts-field, #E9E3D3); color:var(--sp-tts-ink-3, #788078); font:inherit; font-size:11.5px; cursor:pointer; }
+        .sp-tts-dock-sage-shimmer {
+          background-color:#eff3ec !important;
+          background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%) !important;
+          background-size:260% 100% !important;
+          color:#213021 !important;
+          font-weight:600 !important;
+          border:0 !important;
+          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite !important;
+        }
+        .sp-tts-dock-sage-shimmer.is-dark {
+          background-color:#28332a !important;
+          background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%) !important;
+          color:#F4F8F2 !important;
+          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite !important;
+        }
+        @keyframes spTtsSageFlow {
+          0% { background-position:220% 50%; }
+          100% { background-position:-40% 50%; }
+        }
+        @keyframes spTtsSageGlow {
+          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
+          50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
+        }
+        @keyframes spTtsSageGlowDark {
+          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
+          50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
+        }
       `;
       (document.head || document.documentElement).appendChild(st);
     }
@@ -2992,15 +3060,26 @@
     } catch { /* ignore */ }
   }
 
+  function isTtsCapsuleShimmerActive() {
+    if (!ttsState.segments.length) return false;
+    if (ttsState.status === 'ready') return true;
+    return Boolean(ttsState.isAutoSession)
+      && (ttsState.status === 'preparing' || ttsState.status === 'loading' || ttsState.status === 'playing');
+  }
+
   function buildTtsDockLabel() {
-    if (ttsState.status === 'idle' || !ttsState.segments.length) return '朗读';
+    if (ttsState.status === 'idle' || !ttsState.segments.length) {
+      return ttsState.config.autoPlay ? '自动朗读' : '朗读';
+    }
     const cur = Math.min(ttsState.segments.length, Math.max(1, ttsState.currentIndex + 1));
     const total = ttsState.segments.length;
-    if (ttsState.status === 'preparing') return `准备 ${ttsState.readyCount || 0}/${ttsState.readyTarget || total}`;
-    if (ttsState.status === 'loading') return `合成 ${cur}/${total}`;
+    const isAuto = Boolean(ttsState.isAutoSession);
+    if (ttsState.status === 'ready') return '点此开播';
+    if (ttsState.status === 'preparing') return `${isAuto ? '自动准备' : '准备'} ${ttsState.readyCount || 0}/${ttsState.readyTarget || total}`;
+    if (ttsState.status === 'loading') return `${isAuto ? '自动合成' : '合成'} ${cur}/${total}`;
     if (ttsState.status === 'paused') return `暂停 ${cur}/${total}`;
     if (ttsState.status === 'error') return '朗读异常';
-    return `朗读 ${cur}/${total}`;
+    return `${isAuto ? '自动朗读' : '朗读'} ${cur}/${total}`;
   }
 
   function registerWithQrDock() {
@@ -3017,8 +3096,8 @@
       badge: pendingOutfits,
       icon: '',
     });
-    if (ttsState.config.showFloorButton !== false) {
-      const ttsActive = ttsState.status !== 'idle' && ttsState.segments.length > 0;
+    const ttsActive = ttsState.status !== 'idle' && ttsState.segments.length > 0;
+    if (ttsState.config.showFloorButton !== false || ttsState.config.autoPlay || ttsActive) {
       const ttsReady = Boolean(ttsState.config.baseUrl && ttsState.config.apiKey);
       postQrDockRegister({
         type: 'agy-qr-dock-register',
@@ -3341,12 +3420,13 @@
       if (dot) dot.classList.toggle('is-online', Boolean(state.bridgeWin));
     }
     if (ttsFabBtn) {
-      ttsFabBtn.style.display = (ttsState.config.showFloorButton === false || state.qrDockActive) ? 'none' : 'inline-flex';
-      const tDot = shadowRoot?.getElementById('spTtsFabDot');
+      const ttsActive = ttsState.status !== 'idle' && ttsState.segments.length > 0;
+      const shouldShowFab = !state.qrDockActive && (ttsState.config.showFloorButton !== false || ttsState.config.autoPlay || ttsActive);
+      ttsFabBtn.style.display = shouldShowFab ? 'inline-flex' : 'none';
       const tLbl = shadowRoot?.getElementById('spTtsFabLbl');
-      const isOnline = (ttsState.status !== 'idle' && ttsState.segments.length > 0) || Boolean(ttsState.config.baseUrl && ttsState.config.apiKey);
-      if (tDot) tDot.classList.toggle('is-online', isOnline);
       if (tLbl) tLbl.textContent = buildTtsDockLabel();
+      ttsFabBtn.classList.toggle('is-sage-shimmer', isTtsCapsuleShimmerActive());
+      ttsFabBtn.classList.toggle('is-dark', state.tokens?.mode === 'dark');
     }
   }
 
@@ -4915,7 +4995,33 @@
         .sp-tts-char-row select { width:100%; height:32px; padding:0 9px; border:0; border-radius:6px; background:var(--igs-settings-raised); color:var(--igs-settings-ink); font:inherit; font-size:12.5px; outline:none; }
         .sp-tts-char-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12.5px; color:var(--igs-settings-ink); }
         .sp-tts-mini-host { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(154px + env(safe-area-inset-bottom, 0px)); width:min(520px, calc(100vw - 20px)); z-index:4; pointer-events:auto; display:flex; flex-direction:column; gap:6px; }
-        .sp-tts-fab { position:fixed; right:76px; bottom:calc(56px + env(safe-area-inset-bottom, 0px)); z-index:2; pointer-events:auto; display:inline-flex; align-items:center; gap:5px; border:0; background:var(--igs-settings-raised); color:var(--igs-settings-ink); border-radius:999px; padding:5px 11px; font:inherit; font-size:11.5px; font-weight:500; line-height:1.35; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+        .sp-tts-fab { position:fixed; right:76px; bottom:calc(56px + env(safe-area-inset-bottom, 0px)); z-index:2; pointer-events:auto; display:inline-flex; align-items:center; justify-content:center; border:0; background:var(--igs-settings-raised); color:var(--igs-settings-ink); border-radius:999px; padding:5px 12px; font:inherit; font-size:11.5px; font-weight:500; line-height:1.35; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+        .sp-tts-fab.is-sage-shimmer {
+          background-color:#eff3ec;
+          background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%);
+          background-size:260% 100%;
+          color:#213021;
+          font-weight:600;
+          animation:spFabSageFlow 2.2s linear infinite, spFabSageGlow 2.2s ease-in-out infinite;
+        }
+        .sp-tts-fab.is-sage-shimmer.is-dark {
+          background-color:#28332a;
+          background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%);
+          color:#F4F8F2;
+          animation:spFabSageFlow 2.2s linear infinite, spFabSageGlowDark 2.2s ease-in-out infinite;
+        }
+        @keyframes spFabSageFlow {
+          0% { background-position:220% 50%; }
+          100% { background-position:-40% 50%; }
+        }
+        @keyframes spFabSageGlow {
+          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
+          50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
+        }
+        @keyframes spFabSageGlowDark {
+          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
+          50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
+        }
         .sp-tts-mini { display:flex; flex-direction:column; gap:7px; padding:9px 11px; border:0; border-radius:10px; background:var(--igs-settings-raised); color:var(--igs-settings-ink); }
         .sp-tts-mini-info { min-width:0; display:flex; flex-direction:column; gap:3px; cursor:pointer; }
         .sp-tts-mini-top { display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--igs-settings-ink-3); min-width:0; }
@@ -5024,7 +5130,6 @@
       h('span', null, '月台'),
     );
     const ttsFabNode = h('button', { id: 'spTtsFab', className: 'sp-tts-fab', type: 'button' },
-      h('span', { id: 'spTtsFabDot', className: 'sp-fab-dot' }),
       h('span', { id: 'spTtsFabLbl' }, '朗读'),
     );
 
@@ -5113,6 +5218,11 @@
       toggleOpen();
     });
     ttsFabBtn.addEventListener('click', () => {
+      if (ttsState.status === 'ready' && ttsState.segments.length) {
+        toggleTtsPanel(true);
+        toggleTtsPlayPause();
+        return;
+      }
       toggleTtsPanel();
     });
     shadowRoot.getElementById('spClose').addEventListener('click', () => toggleOpen(false));
@@ -6259,6 +6369,11 @@
       const now = Date.now();
       if (now - lastTtsDockActionTs < 140) return;
       lastTtsDockActionTs = now;
+      if (ttsState.status === 'ready' && ttsState.segments.length && d.action !== 'close') {
+        toggleTtsPanel(true);
+        toggleTtsPlayPause();
+        return;
+      }
       if (d.action === 'open') toggleTtsPanel(true);
       else if (d.action === 'close') toggleTtsPanel(false);
       else toggleTtsPanel();
