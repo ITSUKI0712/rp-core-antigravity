@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.7
+// @version      0.4.8
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -229,11 +229,17 @@
     return chars.length >= SP_AUTO_PLAY_MIN_CHARS;
   }
 
-  function isDocumentCurrentlyGenerating(doc) {
+  function isDocumentCurrentlyGenerating(doc, liveState = null) {
     try {
       const root = doc || document;
+      if (root.querySelector('button[data-testid="input-cancel-button"], button[data-testid="cancel-button"]')) {
+        return true;
+      }
+      if (liveState && typeof liveState === 'object' && liveState.fullyIdle === false) {
+        return true;
+      }
       const stopCandidates = root.querySelectorAll(
-        'button[aria-label*="Stop" i], button[aria-label*="停止"], button[title*="Stop" i], button[title*="停止"], [data-testid*="stop" i], [data-testid*="cancel" i], [aria-busy="true"]'
+        'button[aria-label="Stop"], button[aria-label="停止"], button[aria-label="停止生成"], button[title="Stop"], button[title="停止生成"]'
       );
       for (const el of stopCandidates) {
         if (!el || !el.isConnected) continue;
@@ -242,14 +248,143 @@
         if (rect.width < 8 || rect.height < 8) continue;
         const style = getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0) continue;
-        if (el.getAttribute('aria-busy') === 'true') return true;
-        const label = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.textContent || ''}`.trim();
-        if (/(?:stop|cancel|停止|中止|中断|生成中)/i.test(label) && !/朗读|播放|音频|tts/i.test(label)) {
-          return true;
-        }
+        return true;
       }
     } catch { /* ignore */ }
     return false;
+  }
+
+  function cleanLiveProseText(raw) {
+    return String(raw || '')
+      .replace(/<agent-embed\b[^>]*>[\s\S]*?<\/agent-embed>/gi, '')
+      .replace(/<agent-embed\b[^>]*\/>/gi, '')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+      .replace(/\r\n/g, '\n')
+      .trim();
+  }
+
+  function readLiveAgentBundleFromDoc(doc) {
+    try {
+      const root = doc || document;
+      const probes = [];
+      const ib = root.querySelector('[data-testid="agent-input-box"]');
+      if (ib) probes.push(ib);
+      const cv = root.querySelector('[data-testid="conversation-view"]');
+      if (cv && !probes.includes(cv)) probes.push(cv);
+      for (const el of probes) {
+        const key = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
+        for (let f = key && el[key], depth = 0; f && depth < 90; f = f.return, depth += 1) {
+          for (let d = f.dependencies && f.dependencies.firstContext; d; d = d.next) {
+            const v = d.memoizedValue;
+            if (!v || typeof v !== 'object') continue;
+            const prov = v.cascadeContext?.state?.agentStateProvider || v.agentStateProvider;
+            if (prov && typeof prov.getState === 'function') {
+              try {
+                const st = prov.getState();
+                if (st && (st.contextWindowUsage || st.conversationId || typeof st.fullyIdle === 'boolean')) {
+                  return { state: st, cascadeContext: v.cascadeContext || null, provider: prov };
+                }
+              } catch { /* ignore */ }
+            }
+          }
+        }
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  function looksLikeStepItem(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (item.plannerResponse || item.userInput || item.modifiedResponse) return true;
+    const t = String(item.type || item.kind || '').toUpperCase();
+    if (t.includes('PLANNER_RESPONSE') || t.includes('USER_INPUT') || t.includes('MODEL_RESPONSE')) return true;
+    if ((item.role === 'assistant' || item.role === 'user') && (typeof item.content === 'string' || typeof item.text === 'string')) return true;
+    return false;
+  }
+
+  function findStepsArrayInBundle(bundle) {
+    if (!bundle) return null;
+    const directCandidates = [
+      bundle.state?.steps,
+      bundle.state?.trajectory?.steps,
+      bundle.state?.cascadeTrajectory?.steps,
+      bundle.state?.data?.steps,
+      bundle.state?.messages,
+      bundle.cascadeContext?.state?.steps,
+      bundle.cascadeContext?.state?.trajectory?.steps,
+    ];
+    for (const arr of directCandidates) {
+      if (Array.isArray(arr) && arr.length && arr.some(looksLikeStepItem)) return arr;
+    }
+    // 轻量广度优先兜底（深度 <= 4，最多扫描 100 节点，防环）
+    const visited = new WeakSet();
+    const queue = [];
+    if (bundle.state && typeof bundle.state === 'object') queue.push({ obj: bundle.state, depth: 0 });
+    if (bundle.cascadeContext?.state && typeof bundle.cascadeContext.state === 'object') {
+      queue.push({ obj: bundle.cascadeContext.state, depth: 0 });
+    }
+    let scanned = 0;
+    while (queue.length && scanned < 100) {
+      const { obj, depth } = queue.shift();
+      if (!obj || typeof obj !== 'object' || visited.has(obj)) continue;
+      visited.add(obj);
+      scanned += 1;
+      if (Array.isArray(obj)) {
+        if (obj.length && obj.some(looksLikeStepItem)) return obj;
+        continue;
+      }
+      if (depth >= 4) continue;
+      let keys;
+      try { keys = Object.keys(obj); } catch { continue; }
+      for (const k of keys) {
+        if (k === 'parent' || k === 'return' || k === 'window' || k === 'document' || k.startsWith('__')) continue;
+        let val;
+        try { val = obj[k]; } catch { continue; }
+        if (!val || typeof val !== 'object') continue;
+        if (Array.isArray(val)) {
+          if (val.length && val.some(looksLikeStepItem)) return val;
+        } else {
+          queue.push({ obj: val, depth: depth + 1 });
+        }
+      }
+    }
+    return null;
+  }
+
+  function extractLatestProseParagraphsFromLiveBundle(bundle) {
+    const steps = findStepsArrayInBundle(bundle);
+    if (!steps || !steps.length) return [];
+    let lastUserIdx = -1;
+    for (let i = steps.length - 1; i >= 0; i -= 1) {
+      const s = steps[i];
+      if (!s || typeof s !== 'object') continue;
+      const t = String(s.type || s.kind || '').toUpperCase();
+      if (s.userInput || t.includes('USER_INPUT') || s.role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const turnSteps = lastUserIdx >= 0 ? steps.slice(lastUserIdx + 1) : steps;
+    const parts = [];
+    for (const s of turnSteps) {
+      if (!s || typeof s !== 'object') continue;
+      let raw = '';
+      if (s.plannerResponse && typeof s.plannerResponse === 'object') {
+        raw = String(s.plannerResponse.modifiedResponse || s.plannerResponse.response || '');
+      } else {
+        const t = String(s.type || s.kind || '').toUpperCase();
+        if (t.includes('PLANNER_RESPONSE') || t.includes('MODEL_RESPONSE') || s.role === 'assistant') {
+          raw = String(s.modifiedResponse || s.response || s.content || s.text || '');
+        }
+      }
+      const cleaned = cleanLiveProseText(raw);
+      if (cleaned) parts.push(cleaned);
+    }
+    const joined = parts.join('\n\n').trim();
+    if (!joined) return [];
+    return joined.split(/\n+/).map((x) => x.trim()).filter(Boolean);
   }
 
   // =========================================================================
@@ -272,6 +407,7 @@
       total: 0,
       capsuleShimmer: false,
       capsuleDark: false,
+      dockLabel: '',
     };
     const subFloorIdMap = new WeakMap();
     const subFloorBarMap = new WeakMap();
@@ -282,6 +418,12 @@
     let subPrevFloorsRef = [];
     let subAutoPending = null;
     let subAutoTimer = null;
+    let subLiveCid = '';
+    let subLiveBaselineReady = false;
+    let subLiveLastDigest = '';
+    let subLivePendingDigest = '';
+    let subLivePendingAt = 0;
+    let subSawGenerating = false;
     let subFloorSeq = 0;
     let lastReportedCount = -1;
     let subScanTimer = null;
@@ -345,7 +487,7 @@
         scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS);
         return;
       }
-      if (isDocumentCurrentlyGenerating(document)) {
+      if (isDocumentCurrentlyGenerating(document, readLiveAgentBundleFromDoc(document)?.state)) {
         scheduleSubAutoCheck(700);
         return;
       }
@@ -369,17 +511,91 @@
       } catch { /* ignore */ }
     }
 
+    function tickSubLiveAutoPlay() {
+      const bundle = readLiveAgentBundleFromDoc(document);
+      const live = bundle?.state || null;
+      const cid = String(live?.conversationId || '').trim();
+      if (cid && cid !== subLiveCid) {
+        subLiveCid = cid;
+        subLiveBaselineReady = false;
+        subLiveLastDigest = '';
+        subLivePendingDigest = '';
+        subSawGenerating = false;
+        seedSubAutoBaseline();
+        notifyTopHello(findSubAiFloors().length);
+      }
+      const generating = isDocumentCurrentlyGenerating(document, live);
+      if (generating) {
+        subSawGenerating = true;
+        subLivePendingDigest = '';
+        return;
+      }
+      if (!subAutoPlay) {
+        if (bundle) {
+          const paras = extractLatestProseParagraphsFromLiveBundle(bundle);
+          const d = computeAutoFloorDigest(paras);
+          subLiveBaselineReady = true;
+          subLiveLastDigest = d;
+        }
+        return;
+      }
+      if (!bundle) return;
+      const paras = extractLatestProseParagraphsFromLiveBundle(bundle);
+      const digest = computeAutoFloorDigest(paras);
+      if (!subLiveBaselineReady) {
+        subLiveBaselineReady = true;
+        if (!digest) {
+          subLiveLastDigest = '';
+          return;
+        }
+        if (!subSawGenerating) {
+          subLiveLastDigest = digest;
+          return;
+        }
+      }
+      if (!digest || digest === subLiveLastDigest) return;
+      const now = Date.now();
+      if (subLivePendingDigest !== digest) {
+        subLivePendingDigest = digest;
+        subLivePendingAt = now;
+        return;
+      }
+      const needWaitMs = subSawGenerating ? 450 : 1200;
+      if (now - subLivePendingAt < needWaitMs) return;
+      subLiveLastDigest = digest;
+      subLivePendingDigest = '';
+      subSawGenerating = false;
+      if (subState.status !== 'idle') return;
+      if (!isEligibleAutoFloorParagraphs(paras)) return;
+      try {
+        window.top.postMessage({
+          type: 'sp-tts-auto-play-floor',
+          floorKey: `live_${digest.slice(0, 16)}`,
+          paragraphs: paras,
+          digest,
+        }, '*');
+      } catch { /* ignore */ }
+    }
+
     function trackSubFloorsForAutoPlay(floors) {
       if (!subBaselineReady) {
         seedSubAutoBaseline(floors);
         return;
       }
-      const prevConnected = subPrevFloorsRef.filter((n) => n && n.isConnected).length;
-      const switchedConversation = (subPrevFloorsRef.length > 0 && prevConnected === 0 && floors.length > 0)
-        || (floors.length < subPrevFloorsRef.length && prevConnected === 0);
-      if (switchedConversation) {
+      const liveCid = String(readLiveAgentBundleFromDoc(document)?.state?.conversationId || '').trim();
+      if (liveCid && subLiveCid && liveCid !== subLiveCid) {
+        subLiveCid = liveCid;
         seedSubAutoBaseline(floors);
         return;
+      }
+      if (!liveCid) {
+        const prevConnected = subPrevFloorsRef.filter((n) => n && n.isConnected).length;
+        const switchedConversation = (subPrevFloorsRef.length > 0 && prevConnected === 0 && floors.length > 0)
+          || (floors.length < subPrevFloorsRef.length && prevConnected === 0);
+        if (switchedConversation) {
+          seedSubAutoBaseline(floors);
+          return;
+        }
       }
       subPrevFloorsRef = floors.slice();
       if (!floors.length) return;
@@ -389,22 +605,29 @@
         clearTimeout(subAutoTimer);
         return;
       }
-      // 除最新楼层外，前面的楼层全部视为历史基线
-      for (let i = 0; i < floors.length - 1; i += 1) {
-        subBaselineFloors.add(floors[i]);
+      // 倒序找最新一个未处理且不在历史基线中的楼层（绝不拉黑位于行动卡/状态卡之前的新展开正文）
+      let targetEl = null;
+      let targetKey = '';
+      let targetDigest = '';
+      for (let i = floors.length - 1; i >= 0; i -= 1) {
+        const el = floors[i];
+        const fKey = getSubFloorKey(el);
+        if (subAutoHandledKeys.has(fKey) || subBaselineFloors.has(el)) continue;
+        const paragraphs = extractSubParagraphs(el);
+        const digest = computeAutoFloorDigest(paragraphs);
+        if (!digest || !isEligibleAutoFloorParagraphs(paragraphs)) continue;
+        targetEl = el;
+        targetKey = fKey;
+        targetDigest = digest;
+        break;
       }
-      const latest = floors[floors.length - 1];
-      const fKey = getSubFloorKey(latest);
-      if (subAutoHandledKeys.has(fKey) || subBaselineFloors.has(latest)) return;
-      const paragraphs = extractSubParagraphs(latest);
-      const digest = computeAutoFloorDigest(paragraphs);
-      if (!digest) return;
-      if (!subAutoPending || subAutoPending.fKey !== fKey) {
-        subAutoPending = { el: latest, fKey, lastDigest: digest, lastChangedAt: Date.now() };
+      if (!targetEl) return;
+      if (!subAutoPending || subAutoPending.fKey !== targetKey) {
+        subAutoPending = { el: targetEl, fKey: targetKey, lastDigest: targetDigest, lastChangedAt: Date.now() };
         scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS);
-      } else if (subAutoPending.lastDigest !== digest) {
-        subAutoPending.el = latest;
-        subAutoPending.lastDigest = digest;
+      } else if (subAutoPending.lastDigest !== targetDigest) {
+        subAutoPending.el = targetEl;
+        subAutoPending.lastDigest = targetDigest;
         subAutoPending.lastChangedAt = Date.now();
         scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS);
       }
@@ -560,7 +783,19 @@
             }
           }
           for (const root of roots) {
-            root.querySelectorAll('button[title="语音朗读控制"], [data-qr-id="story-platform-tts"], [data-id="story-platform-tts"]').forEach(applyBtn);
+            const matched = new Set(
+              root.querySelectorAll('button[title="语音朗读控制"], [data-qr-id="story-platform-tts"], [data-id="story-platform-tts"]')
+            );
+            const wantLbl = String(subState.dockLabel || '').trim();
+            if (wantLbl) {
+              root.querySelectorAll('button').forEach((b) => {
+                const txt = String(b.textContent || '').trim();
+                if (txt === wantLbl || /^(?:自动准备|自动合成|自动朗读|点此开播)/.test(txt)) {
+                  matched.add(b);
+                }
+              });
+            }
+            matched.forEach(applyBtn);
           }
         }
       } catch { /* ignore */ }
@@ -603,11 +838,13 @@
 
     function notifyTopHello(floorCount) {
       try {
+        const liveCid = subLiveCid || String(readLiveAgentBundleFromDoc(document)?.state?.conversationId || '').trim();
         window.top.postMessage({
           type: 'sp-tts-sub-hello',
           floorCount,
           dockClearance: measureSubDockClearance(),
           href: String(location.href || ''),
+          cid: liveCid,
         }, '*');
       } catch { /* ignore */ }
     }
@@ -716,7 +953,7 @@
       const d = event?.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'sp-tts-sub-sync') {
-        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}|${d.capsuleShimmer}|${d.capsuleDark}`;
+        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}|${d.capsuleShimmer}|${d.capsuleDark}|${d.dockLabel}`;
         if (sig === lastSubMsgSig && !d.themeVars) return;
         lastSubMsgSig = sig;
         if (typeof d.showFloorButton === 'boolean') subShowFloorButton = d.showFloorButton;
@@ -725,7 +962,11 @@
         if (typeof d.autoPlay === 'boolean') {
           const prevAuto = subAutoPlay;
           subAutoPlay = d.autoPlay;
-          if (!prevAuto && subAutoPlay) seedSubAutoBaseline();
+          if (!prevAuto && subAutoPlay) {
+            seedSubAutoBaseline();
+            subLiveBaselineReady = false;
+            subSawGenerating = false;
+          }
         }
         if (d.themeVars) applySubThemeVars(d.themeVars);
         subState.activeFloorKey = String(d.activeFloorKey || '');
@@ -736,6 +977,7 @@
         subState.readyTarget = Number(d.readyTarget || 0);
         subState.capsuleShimmer = Boolean(d.capsuleShimmer);
         subState.capsuleDark = Boolean(d.capsuleDark);
+        subState.dockLabel = String(d.dockLabel || '');
         syncSubFloorBars();
         if (subState.capsuleShimmer) {
           setTimeout(() => { syncSubQrDockTtsPill(); }, 80);
@@ -749,6 +991,12 @@
         return;
       }
       if (d.type === 'sp-tts-sub-request-latest') {
+        const liveParas = extractLatestProseParagraphsFromLiveBundle(readLiveAgentBundleFromDoc(document));
+        if (liveParas.length && isEligibleAutoFloorParagraphs(liveParas)) {
+          const digest = computeAutoFloorDigest(liveParas);
+          try { window.top.postMessage({ type: 'sp-tts-play-floor', floorKey: `live_${digest.slice(0, 16)}`, paragraphs: liveParas }, '*'); } catch { /* ignore */ }
+          return;
+        }
         const floors = findSubAiFloors();
         if (!floors.length) {
           try { window.top.postMessage({ type: 'sp-tts-latest-empty' }, '*'); } catch { /* ignore */ }
@@ -801,8 +1049,9 @@
       });
       if (document.body) obs.observe(document.body, { childList: true, subtree: true, characterData: true });
     } catch { /* ignore */ }
-    [600, 1800, 4000].forEach((ms) => setTimeout(() => { syncSubFloorBars(); notifyTopHello(findSubAiFloors().length); }, ms));
+    [600, 1800, 4000].forEach((ms) => setTimeout(() => { syncSubFloorBars(); notifyTopHello(findSubAiFloors().length); tickSubLiveAutoPlay(); }, ms));
     setInterval(() => { syncSubFloorBars(); }, 5000);
+    setInterval(() => { try { tickSubLiveAutoPlay(); } catch { /* ignore */ } }, 1000);
     return;
   }
 
@@ -1306,19 +1555,24 @@
   }
 
   function saveTtsConfig(patch, opts = {}) {
-    if (!state.bridgeWin) {
+    const keys = Object.keys(patch || {});
+    const isLocalAllowedOnly = !opts?.charVoiceOp && keys.length > 0 && keys.every((k) => k === 'autoPlay');
+    if (!state.bridgeWin && !isLocalAllowedOnly) {
       showToast('请先打开一次故事月台侧栏');
       return ttsState.config;
     }
     const optimistic = normalizeTtsConfig({ ...ttsState.config, ...(patch || {}) });
     ttsState.config = optimistic;
-    // 立刻写入只读快照，触发子 iframe 的 GM_addValueChangeListener，确保隐藏标记/显示按钮即时生效
+    // 立刻写入只读快照，触发子 iframe 的 GM_addValueChangeListener，确保隐藏标记/显示按钮/自动朗读即时生效
     writeTtsReadonlySnapshot({ config: optimistic });
     if (ttsAudioEl) {
       try { ttsAudioEl.playbackRate = optimistic.speed; } catch { /* ignore */ }
     }
     syncTtsFloorButtons();
     renderTtsMiniPlayer();
+    if (!state.bridgeWin) {
+      return optimistic;
+    }
     sendBridgeAction('saveTtsConfig', {
       saveName: state.data?.activeSave || '',
       patch: patch || {},
@@ -1404,6 +1658,7 @@
   let topAutoPending = null;
   let topAutoTimer = null;
   let ttsSubframeHref = '';
+  let ttsSubframeCid = '';
   let bridgeAutoScope = '';
   let bridgeAutoBaselineReady = false;
   let bridgeAutoLastDigest = '';
@@ -2467,7 +2722,7 @@
       scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS);
       return;
     }
-    if (isDocumentCurrentlyGenerating(document)) {
+    if (isDocumentCurrentlyGenerating(document, readLiveAgentBundleFromDoc(document)?.state)) {
       scheduleTopAutoCheck(700);
       return;
     }
@@ -2503,27 +2758,35 @@
       clearTimeout(topAutoTimer);
       return;
     }
-    for (let i = 0; i < floors.length - 1; i += 1) {
-      topBaselineFloors.add(floors[i]);
+    let targetEl = null;
+    let targetKey = '';
+    let targetDigest = '';
+    for (let i = floors.length - 1; i >= 0; i -= 1) {
+      const el = floors[i];
+      const fKey = getFloorKey(el);
+      if (autoHandledFloorKeys.has(fKey) || topBaselineFloors.has(el)) continue;
+      const paragraphs = extractFloorParagraphs(el);
+      const digest = computeAutoFloorDigest(paragraphs);
+      if (!digest || !isEligibleAutoFloorParagraphs(paragraphs)) continue;
+      targetEl = el;
+      targetKey = fKey;
+      targetDigest = digest;
+      break;
     }
-    const latest = floors[floors.length - 1];
-    const fKey = getFloorKey(latest);
-    if (autoHandledFloorKeys.has(fKey) || topBaselineFloors.has(latest)) return;
-    const paragraphs = extractFloorParagraphs(latest);
-    const digest = computeAutoFloorDigest(paragraphs);
-    if (!digest) return;
-    if (!topAutoPending || topAutoPending.fKey !== fKey) {
-      topAutoPending = { el: latest, fKey, lastDigest: digest, lastChangedAt: Date.now() };
+    if (!targetEl) return;
+    if (!topAutoPending || topAutoPending.fKey !== targetKey) {
+      topAutoPending = { el: targetEl, fKey: targetKey, lastDigest: targetDigest, lastChangedAt: Date.now() };
       scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS);
-    } else if (topAutoPending.lastDigest !== digest) {
-      topAutoPending.el = latest;
-      topAutoPending.lastDigest = digest;
+    } else if (topAutoPending.lastDigest !== targetDigest) {
+      topAutoPending.el = targetEl;
+      topAutoPending.lastDigest = targetDigest;
       topAutoPending.lastChangedAt = Date.now();
       scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS);
     }
   }
 
   function extractPageConversationId() {
+    if (ttsSubframeCid) return ttsSubframeCid;
     const re = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
     const sources = [String(location.href || ''), String(ttsSubframeHref || '')];
     for (const src of sources) {
@@ -2712,6 +2975,7 @@
       readyTarget: ttsState.readyTarget || 0,
       capsuleShimmer: isTtsCapsuleShimmerActive(),
       capsuleDark: state.tokens?.mode === 'dark',
+      dockLabel: buildTtsDockLabel(),
     };
     if (ttsSubframeWin) {
       try { ttsSubframeWin.postMessage(msg, '*'); } catch { ttsSubframeWin = null; }
@@ -6494,6 +6758,7 @@
       if (event.source && event.source !== window && event.source !== PAGE_WIN) ttsSubframeWin = event.source;
       ttsState.subframeFloorCount = Number(d.floorCount || 0);
       if (typeof d.href === 'string' && d.href) ttsSubframeHref = d.href;
+      if (typeof d.cid === 'string' && d.cid) ttsSubframeCid = d.cid;
       const dc = Number(d.dockClearance || 0);
       if (dc >= 90 && dc <= 360) ttsState.dockClearance = dc;
       broadcastTtsStateToSubframes();
