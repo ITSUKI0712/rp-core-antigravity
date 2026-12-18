@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Heartbeat (反重力心跳保活)
 // @namespace    agy-rp-heartbeat-capsule
-// @version      1.0.0
+// @version      1.0.1
 // @description  反重力网页端与手机端心跳保活脚本：按对话独立开关，仅在空闲且无草稿时按设定间隔自动发送极简心跳指令以防 5 分钟缓存过期，支持 2/3/4 分钟档位、单次上限保护、立即心跳与 oat-cream 底部胶囊主题联动。
 // @author       Agy-RP
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
@@ -740,10 +740,10 @@
     if (!IS_TOP) return;
     const info = computeStatusInfo();
     const label = info.showMiniTimer
-      ? `♥ ${fmtTimer(info.remainSec)}`
+      ? `保活 ${fmtTimer(info.remainSec)}`
       : info.conv.enabled
-      ? '♥ 保活'
-      : '♡ 保活';
+      ? '保活中'
+      : '保活';
     const title = info.conv.enabled
       ? `心跳保活：${info.statusText}（${info.counterText}）`
       : '心跳保活（防 5 分钟缓存过期）';
@@ -787,11 +787,15 @@
         : '心跳保活（防 5 分钟缓存过期）';
     }
     if (pillHeartEl) {
-      pillHeartEl.textContent = info.conv.enabled ? '♥' : '♡';
+      pillHeartEl.classList.toggle('on', info.conv.enabled);
       pillHeartEl.classList.toggle('beating', info.isBeating);
     }
     if (pillTextEl) {
-      pillTextEl.textContent = info.showMiniTimer ? fmtTimer(info.remainSec) : '保活';
+      pillTextEl.textContent = info.showMiniTimer
+        ? `保活 ${fmtTimer(info.remainSec)}`
+        : info.conv.enabled
+        ? '保活中'
+        : '保活';
     }
 
     if (panelOpen && shadowRoot) {
@@ -835,10 +839,10 @@
         line-height: 1.4;
         -webkit-tap-highlight-color: transparent;
         --hb-popover: var(--cream-popover, rgba(251, 252, 249, 0.98));
-        --hb-surface: var(--cream-surface, rgba(82, 137, 116, 0.09));
-        --hb-surface-hover: var(--cream-surface-hover, rgba(82, 137, 116, 0.16));
+        --hb-surface: var(--cream-pre-bg, color-mix(in srgb, var(--cream-accent, #528974) 9%, transparent));
+        --hb-surface-hover: var(--cream-accent-soft, color-mix(in srgb, var(--cream-accent, #528974) 16%, transparent));
         --hb-text: var(--cream-text, #26302c);
-        --hb-strong: var(--cream-strong, #1b2420);
+        --hb-strong: var(--cream-strong, var(--cream-text, #1b2420));
         --hb-sub: var(--cream-muted, #64736c);
         --hb-muted: var(--cream-muted, #8a9790);
         --hb-accent: var(--cream-accent, #528974);
@@ -850,10 +854,10 @@
       }
       :host(.hb-dark) {
         --hb-popover: var(--cream-popover, rgba(34, 39, 47, 0.98));
-        --hb-surface: var(--cream-surface, rgba(255, 255, 255, 0.07));
-        --hb-surface-hover: var(--cream-surface-hover, rgba(255, 255, 255, 0.12));
+        --hb-surface: var(--cream-pre-bg, rgba(255, 255, 255, 0.07));
+        --hb-surface-hover: var(--cream-accent-soft, rgba(255, 255, 255, 0.13));
         --hb-text: var(--cream-text, #e6ebf1);
-        --hb-strong: var(--cream-strong, #f5f7fa);
+        --hb-strong: var(--cream-strong, var(--cream-text, #f5f7fa));
         --hb-sub: var(--cream-muted, #9aa5b4);
         --hb-muted: var(--cream-muted, #7b8696);
         --hb-accent: var(--cream-accent, #6ea892);
@@ -872,19 +876,22 @@
       .hb-pill {
         display: none;
         align-items: center;
+        justify-content: center;
         gap: 5px;
-        height: 30px;
-        padding: 0 11px;
+        height: 24px;
+        padding: 0 10px;
         border-radius: 999px;
         cursor: pointer;
         touch-action: none;
         background: var(--hb-popover);
         color: var(--hb-text);
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        font-size: 11.5px;
-        font-weight: 550;
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1;
+        white-space: nowrap;
         font-variant-numeric: tabular-nums;
         user-select: none;
         transition: background 0.14s ease, color 0.14s ease;
@@ -894,12 +901,17 @@
         color: var(--hb-heart);
         font-weight: 600;
       }
-      .hb-heart-icon {
-        font-size: 13px;
-        line-height: 1;
-        display: inline-block;
+      .hb-heart-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--hb-muted);
+        flex-shrink: 0;
       }
-      .hb-heart-icon.beating {
+      .hb-heart-dot.on {
+        background: var(--hb-heart);
+      }
+      .hb-heart-dot.beating {
         animation: hbBeat 1.8s ease-in-out infinite;
       }
       @keyframes hbBeat {
@@ -1148,12 +1160,19 @@
     `;
   }
 
-  function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+  function makeEl(tag, cls, text, attrs) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    if (attrs && typeof attrs === 'object') {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'disabled') el.disabled = true;
+        else if (k === 'value') el.value = String(v);
+        else el.setAttribute(k, String(v));
+      }
+    }
+    return el;
   }
 
   function renderPanel() {
@@ -1161,58 +1180,24 @@
     const info = computeStatusInfo();
     const conv = info.conv;
 
-    panelEl.innerHTML = `
-      <div class="hb-head">
-        <div class="hb-title-row">
-          <span class="hb-title-heart">❤️</span>
-          <span class="hb-title">心跳保活</span>
-        </div>
-        <span class="hb-status-pill ${conv.enabled ? 'active' : ''}" id="hbStatusPill">${escapeHtml(info.statusText)}</span>
-      </div>
+    while (panelEl.firstChild) panelEl.removeChild(panelEl.firstChild);
 
-      <div class="hb-toggle-card" id="hbToggleCard">
-        <div class="hb-toggle-text">
-          <div class="hb-toggle-title">当前对话自动保活</div>
-          <div class="hb-toggle-sub">仅在空闲且无草稿时触发，防 5 分钟缓存过期</div>
-        </div>
-        <button type="button" class="hb-switch ${conv.enabled ? 'on' : ''}" id="hbSwitchBtn" role="switch" aria-checked="${conv.enabled}">
-          <span class="hb-switch-thumb"></span>
-        </button>
-      </div>
+    // 1. 顶栏
+    const head = makeEl('div', 'hb-head');
+    const titleRow = makeEl('div', 'hb-title-row');
+    titleRow.append(
+      makeEl('span', 'hb-title-heart', '❤️'),
+      makeEl('span', 'hb-title', '心跳保活')
+    );
+    const statusPill = makeEl(
+      'span',
+      `hb-status-pill${conv.enabled ? ' active' : ''}`,
+      info.statusText,
+      { id: 'hbStatusPill' }
+    );
+    head.append(titleRow, statusPill);
 
-      <div class="hb-section">
-        <div class="hb-label">心跳间隔</div>
-        <div class="hb-chip-row">
-          <button type="button" class="hb-chip ${prefs.intervalMinutes === 2 ? 'active' : ''}" data-int="2">2 分钟</button>
-          <button type="button" class="hb-chip ${prefs.intervalMinutes === 3 ? 'active' : ''}" data-int="3">3 分钟 (推荐)</button>
-          <button type="button" class="hb-chip ${prefs.intervalMinutes === 4 ? 'active' : ''}" data-int="4">4 分钟</button>
-        </div>
-      </div>
-
-      <div class="hb-section">
-        <div class="hb-label">单次上限（防忘记关闭）</div>
-        <div class="hb-chip-row">
-          <button type="button" class="hb-chip ${prefs.maxCount === 10 ? 'active' : ''}" data-max="10">10 次</button>
-          <button type="button" class="hb-chip ${prefs.maxCount === 20 ? 'active' : ''}" data-max="20">20 次 (~1h)</button>
-          <button type="button" class="hb-chip ${prefs.maxCount === 40 ? 'active' : ''}" data-max="40">40 次 (~2h)</button>
-          <button type="button" class="hb-chip ${prefs.maxCount === 0 ? 'active' : ''}" data-max="0">不限</button>
-        </div>
-      </div>
-
-      <div class="hb-section">
-        <div class="hb-label-row">
-          <span class="hb-label">心跳指令</span>
-          <button type="button" class="hb-reset-btn" id="hbResetPrompt">恢复默认</button>
-        </div>
-        <textarea rows="2" class="hb-prompt-input" id="hbPromptInput" placeholder="${escapeHtml(DEFAULT_PROMPT)}">${escapeHtml(prefs.prompt)}</textarea>
-      </div>
-
-      <div class="hb-footer">
-        <span class="hb-counter" id="hbCounter">${escapeHtml(info.counterText)}</span>
-        <button type="button" class="hb-fire-btn" id="hbFireBtn" ${info.canFire ? '' : 'disabled'} title="${info.hasFirstTurn ? '立刻发送一次保活心跳' : '请先进行首轮对话'}">立即心跳</button>
-      </div>
-    `;
-
+    // 2. 自动保活开关卡片
     const toggleEnable = () => {
       conv.enabled = !conv.enabled;
       if (conv.enabled) {
@@ -1225,46 +1210,105 @@
       syncLiveDisplays();
     };
 
-    panelEl.querySelector('#hbToggleCard').onclick = toggleEnable;
-    panelEl.querySelector('#hbSwitchBtn').onclick = (e) => {
+    const toggleCard = makeEl('div', 'hb-toggle-card');
+    const toggleText = makeEl('div', 'hb-toggle-text');
+    toggleText.append(
+      makeEl('div', 'hb-toggle-title', '当前对话自动保活'),
+      makeEl('div', 'hb-toggle-sub', '仅在空闲且无草稿时触发，防 5 分钟缓存过期')
+    );
+    const switchBtn = makeEl('button', `hb-switch${conv.enabled ? ' on' : ''}`, null, {
+      type: 'button',
+      role: 'switch',
+      'aria-checked': String(conv.enabled),
+    });
+    switchBtn.append(makeEl('span', 'hb-switch-thumb'));
+    toggleCard.addEventListener('click', toggleEnable);
+    switchBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       toggleEnable();
-    };
+    });
+    toggleCard.append(toggleText, switchBtn);
 
-    panelEl.querySelectorAll('[data-int]').forEach((btn) => {
-      btn.onclick = () => {
-        prefs.intervalMinutes = Number(btn.dataset.int);
+    // 3. 心跳间隔档位
+    const secInt = makeEl('div', 'hb-section');
+    secInt.append(makeEl('div', 'hb-label', '心跳间隔'));
+    const intRow = makeEl('div', 'hb-chip-row');
+    [
+      [2, '2 分钟'],
+      [3, '3 分钟 (推荐)'],
+      [4, '4 分钟'],
+    ].forEach(([val, label]) => {
+      const btn = makeEl('button', `hb-chip${prefs.intervalMinutes === val ? ' active' : ''}`, label, { type: 'button' });
+      btn.addEventListener('click', () => {
+        prefs.intervalMinutes = val;
         savePrefs();
         renderPanel();
         syncLiveDisplays();
-      };
+      });
+      intRow.append(btn);
     });
+    secInt.append(intRow);
 
-    panelEl.querySelectorAll('[data-max]').forEach((btn) => {
-      btn.onclick = () => {
-        prefs.maxCount = Number(btn.dataset.max);
+    // 4. 单次上限档位
+    const secMax = makeEl('div', 'hb-section');
+    secMax.append(makeEl('div', 'hb-label', '单次上限（防忘记关闭）'));
+    const maxRow = makeEl('div', 'hb-chip-row');
+    [
+      [10, '10 次'],
+      [20, '20 次 (~1h)'],
+      [40, '40 次 (~2h)'],
+      [0, '不限'],
+    ].forEach(([val, label]) => {
+      const btn = makeEl('button', `hb-chip${prefs.maxCount === val ? ' active' : ''}`, label, { type: 'button' });
+      btn.addEventListener('click', () => {
+        prefs.maxCount = val;
         savePrefs();
         renderPanel();
         syncLiveDisplays();
-      };
+      });
+      maxRow.append(btn);
     });
+    secMax.append(maxRow);
 
-    panelEl.querySelector('#hbResetPrompt').onclick = () => {
+    // 5. 心跳指令输入区
+    const secPrompt = makeEl('div', 'hb-section');
+    const promptHead = makeEl('div', 'hb-label-row');
+    promptHead.append(makeEl('span', 'hb-label', '心跳指令'));
+    const resetBtn = makeEl('button', 'hb-reset-btn', '恢复默认', { type: 'button' });
+    resetBtn.addEventListener('click', () => {
       prefs.prompt = DEFAULT_PROMPT;
       savePrefs();
       renderPanel();
       showToast('已恢复默认心跳指令');
-    };
+    });
+    promptHead.append(resetBtn);
 
-    const promptInput = panelEl.querySelector('#hbPromptInput');
-    promptInput.oninput = (e) => {
+    const promptInput = makeEl('textarea', 'hb-prompt-input', null, {
+      rows: '2',
+      placeholder: DEFAULT_PROMPT,
+    });
+    promptInput.value = prefs.prompt;
+    promptInput.addEventListener('input', (e) => {
       prefs.prompt = e.target.value;
       savePrefs();
-    };
+    });
+    secPrompt.append(promptHead, promptInput);
 
-    panelEl.querySelector('#hbFireBtn').onclick = () => {
+    // 6. 底部计数与立即心跳
+    const footer = makeEl('div', 'hb-footer');
+    const counter = makeEl('span', 'hb-counter', info.counterText, { id: 'hbCounter' });
+    const fireBtn = makeEl('button', 'hb-fire-btn', '立即心跳', {
+      id: 'hbFireBtn',
+      type: 'button',
+      disabled: !info.canFire,
+      title: info.hasFirstTurn ? '立刻发送一次保活心跳' : '请先进行首轮对话',
+    });
+    fireBtn.addEventListener('click', () => {
       requestHeartbeatSend(true);
-    };
+    });
+    footer.append(counter, fireBtn);
+
+    panelEl.append(head, toggleCard, secInt, secMax, secPrompt, footer);
   }
 
   function makePillDraggable(host, pill) {
@@ -1343,8 +1387,7 @@
     pillEl.type = 'button';
     pillEl.className = 'hb-pill';
     pillHeartEl = document.createElement('span');
-    pillHeartEl.className = 'hb-heart-icon';
-    pillHeartEl.textContent = '♡';
+    pillHeartEl.className = 'hb-heart-dot';
     pillTextEl = document.createElement('span');
     pillTextEl.textContent = '保活';
     pillEl.append(pillHeartEl, pillTextEl);
