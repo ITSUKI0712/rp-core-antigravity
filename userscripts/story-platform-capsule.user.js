@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.4
+// @version      0.4.5
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -204,12 +204,20 @@
   const SP_AUTO_PLAY_MIN_CHARS = 15;
 
   function computeAutoFloorDigest(paragraphs) {
-    const joined = (Array.isArray(paragraphs) ? paragraphs : [])
-      .map((s) => String(s || '').replace(/\s+/g, ' ').trim())
+    const plain = (Array.isArray(paragraphs) ? paragraphs : [])
+      .map((s) => String(s || '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/\[igs-(?:char|thought):([^\[\]\r\n]+)\]/gi, (_, body) => {
+          const parts = String(body || '').split('|');
+          return parts.length >= 2 ? parts[parts.length - 1] : body;
+        })
+        .replace(/\[[^\[\]\r\n]{1,28}\][ \t]*(?=[“「『])/g, '')
+        .replace(/[\s\u3000]+/g, '')
+        .trim())
       .filter(Boolean)
-      .join('\n');
-    if (!joined) return '';
-    return `${joined.length}|${joined.slice(0, 72)}|${joined.slice(-72)}`;
+      .join('');
+    if (!plain) return '';
+    return `${plain.length}|${plain.slice(0, 60)}|${plain.slice(-60)}`;
   }
 
   function isEligibleAutoFloorParagraphs(paragraphs) {
@@ -543,6 +551,7 @@
           type: 'sp-tts-sub-hello',
           floorCount,
           dockClearance: measureSubDockClearance(),
+          href: String(location.href || ''),
         }, '*');
       } catch { /* ignore */ }
     }
@@ -1184,6 +1193,8 @@
     if (!prevAutoPlay && nextCfg.autoPlay) {
       if (topBaselineReady) seedTopAutoBaseline();
       notifySubframeMarkHandled('', true);
+      resetBridgeAutoBaseline();
+      pollBridgeLatestTurnForAutoPlay();
     }
     if (remoteTts.globalCharacterVoices && typeof remoteTts.globalCharacterVoices === 'object') {
       ttsState.globalCharacterVoices = { ...remoteTts.globalCharacterVoices };
@@ -1314,6 +1325,11 @@
   let topPrevFloorsRef = [];
   let topAutoPending = null;
   let topAutoTimer = null;
+  let ttsSubframeHref = '';
+  let bridgeAutoScope = '';
+  let bridgeAutoBaselineReady = false;
+  let bridgeAutoLastDigest = '';
+  let bridgeAutoPollInFlight = false;
 
   function makeSpeakerSvg(size = 13) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -2427,14 +2443,80 @@
     }
   }
 
+  function extractPageConversationId() {
+    const re = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    const sources = [String(location.href || ''), String(ttsSubframeHref || '')];
+    for (const src of sources) {
+      const m = src.match(re);
+      if (m && m[0]) return m[0];
+    }
+    return '';
+  }
+
+  function resetBridgeAutoBaseline() {
+    bridgeAutoScope = '';
+    bridgeAutoBaselineReady = false;
+    bridgeAutoLastDigest = '';
+  }
+
+  async function pollBridgeLatestTurnForAutoPlay() {
+    if (!ttsState.config.autoPlay || !state.bridgeWin || document.hidden) return;
+    if (bridgeAutoPollInFlight) return;
+    const saveName = String(state.data?.activeSave || '').trim();
+    const cid = extractPageConversationId();
+    if (!saveName && !cid) return;
+    const scope = `${saveName}|${cid}`;
+    if (scope !== bridgeAutoScope) {
+      bridgeAutoScope = scope;
+      bridgeAutoBaselineReady = false;
+      bridgeAutoLastDigest = '';
+    }
+    bridgeAutoPollInFlight = true;
+    try {
+      const res = await sendBridgeAction('getLatestTtsTurn', {
+        saveName,
+        ...(cid ? { cid } : {}),
+        ...(bridgeAutoBaselineReady && bridgeAutoLastDigest ? { knownDigest: bridgeAutoLastDigest } : {}),
+      }, 8000);
+      if (!res?.ok) return;
+      const paragraphs = Array.isArray(res.paragraphs) ? res.paragraphs : [];
+      const digest = String(res.digest || computeAutoFloorDigest(paragraphs) || '').trim();
+      if (!bridgeAutoBaselineReady) {
+        bridgeAutoBaselineReady = true;
+        bridgeAutoLastDigest = digest;
+        if (digest) markFloorAutoHandled('', digest);
+        return;
+      }
+      if (res.unchanged || !digest || digest === bridgeAutoLastDigest) return;
+      bridgeAutoLastDigest = digest;
+      if (!ttsState.config.autoPlay) return;
+      if (!paragraphs.length || !isEligibleAutoFloorParagraphs(paragraphs)) return;
+      if (autoHandledDigests.has(digest)) return;
+      if (ttsState.status !== 'idle') {
+        markFloorAutoHandled('', digest);
+        return;
+      }
+      const fKey = `bridge_${digest.slice(0, 16)}`;
+      startParagraphsTtsPlayback(fKey, paragraphs, null, { isAuto: true, digest });
+    } catch {
+      /* 桥接未就绪或短暂超时静默忽略，等下次轮询 */
+    } finally {
+      bridgeAutoPollInFlight = false;
+    }
+  }
+
   function toggleAutoPlaySetting(nextOn) {
     const on = Boolean(nextOn);
     if (on) {
       unlockMobileAudio();
       seedTopAutoBaseline();
       notifySubframeMarkHandled('', true);
+      resetBridgeAutoBaseline();
     }
     saveTtsConfig({ autoPlay: on });
+    if (on) {
+      setTimeout(() => { pollBridgeLatestTurnForAutoPlay(); }, 120);
+    }
     renderTtsMiniPlayer();
     if (state.open && state.module === 'tts' && state.ttsTab === 'play') renderDrawer();
     const missingConn = on && (!ttsState.config.baseUrl || !ttsState.config.apiKey);
@@ -2545,19 +2627,38 @@
       return;
     }
     unlockMobileAudio();
-    const localFloors = findAiFloorElements();
-    if (localFloors.length) {
-      startFloorTtsPlayback(localFloors[localFloors.length - 1]);
+    const fallbackDomLatest = () => {
+      const localFloors = findAiFloorElements();
+      if (localFloors.length) {
+        startFloorTtsPlayback(localFloors[localFloors.length - 1]);
+        return;
+      }
+      const req = { type: 'sp-tts-sub-request-latest' };
+      if (ttsSubframeWin) {
+        try { ttsSubframeWin.postMessage(req, '*'); return; } catch { ttsSubframeWin = null; }
+      }
+      postToChildFrames(req);
+      if (!ttsState.subframeFloorCount) {
+        showToast('当前页未找到可朗读的 AI 回复');
+      }
+    };
+    const saveName = String(state.data?.activeSave || '').trim();
+    const cid = extractPageConversationId();
+    if (state.bridgeWin && (saveName || cid)) {
+      sendBridgeAction('getLatestTtsTurn', { saveName, ...(cid ? { cid } : {}) }, 6000)
+        .then((res) => {
+          if (res?.ok && Array.isArray(res.paragraphs) && res.paragraphs.length) {
+            const digest = String(res.digest || computeAutoFloorDigest(res.paragraphs) || '');
+            bridgeAutoLastDigest = digest || bridgeAutoLastDigest;
+            startParagraphsTtsPlayback(`bridge_${digest.slice(0, 16) || Date.now()}`, res.paragraphs, null, { digest });
+            return;
+          }
+          fallbackDomLatest();
+        })
+        .catch(() => fallbackDomLatest());
       return;
     }
-    const req = { type: 'sp-tts-sub-request-latest' };
-    if (ttsSubframeWin) {
-      try { ttsSubframeWin.postMessage(req, '*'); return; } catch { ttsSubframeWin = null; }
-    }
-    postToChildFrames(req);
-    if (!ttsState.subframeFloorCount) {
-      showToast('当前页未找到可朗读的 AI 回复');
-    }
+    fallbackDomLatest();
   }
 
   function syncTtsPreviewButtons() {
@@ -6214,6 +6315,7 @@
     if (d.type === 'sp-tts-sub-hello') {
       if (event.source && event.source !== window && event.source !== PAGE_WIN) ttsSubframeWin = event.source;
       ttsState.subframeFloorCount = Number(d.floorCount || 0);
+      if (typeof d.href === 'string' && d.href) ttsSubframeHref = d.href;
       const dc = Number(d.dockClearance || 0);
       if (dc >= 90 && dc <= 360) ttsState.dockClearance = dc;
       broadcastTtsStateToSubframes();
@@ -6327,6 +6429,11 @@
       syncTtsFloorButtons();
     }
   }, 6000);
+  setInterval(() => {
+    if (ttsState.config.autoPlay && state.bridgeWin && !document.hidden) {
+      pollBridgeLatestTurnForAutoPlay();
+    }
+  }, 2200);
 
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('打开故事月台', () => toggleOpen(true));
