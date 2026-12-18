@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.6
+// @version      0.4.7
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -528,10 +528,15 @@
     function syncSubQrDockTtsPill() {
       try {
         ensureSubStyle();
-        const dock = document.getElementById('agy-cream-qr-dock') || document.querySelector('[data-agy-qr-dock], .agy-qr-dock');
-        if (!dock) return;
+        const docks = [];
+        const d1 = document.getElementById('agy-cream-qr-dock');
+        if (d1) docks.push(d1);
+        document.querySelectorAll('[data-agy-qr-dock], .agy-qr-dock').forEach((n) => {
+          if (!docks.includes(n)) docks.push(n);
+        });
+        if (!docks.length) return;
         const shouldShow = subShowFloorButton || subAutoPlay || Boolean(subState.capsuleShimmer);
-        dock.querySelectorAll('button[title="语音朗读控制"]').forEach((btn) => {
+        const applyBtn = (btn) => {
           if (shouldShow) {
             btn.style.setProperty('display', 'inline-flex', 'important');
           } else {
@@ -539,7 +544,25 @@
           }
           btn.classList.toggle('sp-tts-dock-sage-shimmer', Boolean(subState.capsuleShimmer));
           btn.classList.toggle('is-dark', Boolean(subState.capsuleDark));
-        });
+        };
+        for (const dock of docks) {
+          const roots = [dock];
+          if (dock.shadowRoot) {
+            roots.push(dock.shadowRoot);
+            if (!dock.shadowRoot.getElementById(SUB_STYLE_ID)) {
+              const mainSt = document.getElementById(SUB_STYLE_ID);
+              if (mainSt) {
+                const clone = document.createElement('style');
+                clone.id = SUB_STYLE_ID;
+                clone.textContent = mainSt.textContent;
+                dock.shadowRoot.appendChild(clone);
+              }
+            }
+          }
+          for (const root of roots) {
+            root.querySelectorAll('button[title="语音朗读控制"], [data-qr-id="story-platform-tts"], [data-id="story-platform-tts"]').forEach(applyBtn);
+          }
+        }
       } catch { /* ignore */ }
     }
 
@@ -714,6 +737,10 @@
         subState.capsuleShimmer = Boolean(d.capsuleShimmer);
         subState.capsuleDark = Boolean(d.capsuleDark);
         syncSubFloorBars();
+        if (subState.capsuleShimmer) {
+          setTimeout(() => { syncSubQrDockTtsPill(); }, 80);
+          setTimeout(() => { syncSubQrDockTtsPill(); }, 300);
+        }
         return;
       }
       if (d.type === 'sp-tts-sub-mark-handled') {
@@ -751,6 +778,21 @@
     ensureSubStyle();
     syncSubFloorBars();
     notifyTopHello(findSubAiFloors().length);
+    // 监听子帧内发消息操作，通知顶层记录最近发送时间戳以防新窗首轮被吞成基线
+    try {
+      const notifyUserSend = () => {
+        try { window.top.postMessage({ type: 'sp-tts-user-send' }, '*'); } catch { /* ignore */ }
+      };
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) notifyUserSend();
+      }, { capture: true, passive: true });
+      document.addEventListener('pointerdown', (e) => {
+        const btn = e.target?.closest?.('button');
+        if (!btn) return;
+        const lbl = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.textContent || ''}`;
+        if (/(?:send|发送|submit)/i.test(lbl)) notifyUserSend();
+      }, { capture: true, passive: true });
+    } catch { /* ignore */ }
     try {
       const obs = new MutationObserver(() => {
         if (spMutatingTags) return;
@@ -1366,6 +1408,7 @@
   let bridgeAutoBaselineReady = false;
   let bridgeAutoLastDigest = '';
   let bridgeAutoPollInFlight = false;
+  let lastUserSendTs = 0;
 
   function makeSpeakerSvg(size = 13) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -2516,16 +2559,33 @@
         ...(bridgeAutoBaselineReady && bridgeAutoLastDigest ? { knownDigest: bridgeAutoLastDigest } : {}),
       }, 8000);
       if (!res?.ok) return;
+      if (res.empty) {
+        bridgeAutoBaselineReady = true;
+        bridgeAutoLastDigest = '';
+        return;
+      }
       const paragraphs = Array.isArray(res.paragraphs) ? res.paragraphs : [];
       const digest = String(res.digest || computeAutoFloorDigest(paragraphs) || '').trim();
+      const ageMs = Number(res.ageMs || 0);
+      const isFreshAfterSend = Boolean(
+        digest
+        && ageMs > 0
+        && ageMs <= 20000
+        && lastUserSendTs > 0
+        && (Date.now() - lastUserSendTs) <= 300000
+      );
       if (!bridgeAutoBaselineReady) {
         bridgeAutoBaselineReady = true;
         bridgeAutoLastDigest = digest;
-        if (digest) markFloorAutoHandled('', digest);
+        if (!isFreshAfterSend) {
+          if (digest) markFloorAutoHandled('', digest);
+          return;
+        }
+      } else if (res.unchanged || !digest || digest === bridgeAutoLastDigest) {
         return;
+      } else {
+        bridgeAutoLastDigest = digest;
       }
-      if (res.unchanged || !digest || digest === bridgeAutoLastDigest) return;
-      bridgeAutoLastDigest = digest;
       if (!ttsState.config.autoPlay) return;
       if (!paragraphs.length || !isEligibleAutoFloorParagraphs(paragraphs)) return;
       if (autoHandledDigests.has(digest)) return;
@@ -6417,6 +6477,9 @@
       if (d.state?.tts) applyDesktopTtsSnapshot(d.state.tts);
       syncFabVisibility();
       registerWithQrDock();
+      if (ttsState.config.autoPlay && state.bridgeWin && !bridgeAutoBaselineReady) {
+        pollBridgeLatestTurnForAutoPlay();
+      }
       const activeEl = shadowRoot?.activeElement;
       const editingNow = Boolean(state.editingOutfit || state.creatingOutfit || state.wardrobeSearchOpen) || (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName));
       if (state.open && (!hadData || (nextSig !== state.lastSyncSig && !editingNow))) {
@@ -6451,6 +6514,10 @@
         null,
         { isAuto: true, digest: String(d.digest || '') },
       );
+      return;
+    }
+    if (d.type === 'sp-tts-user-send') {
+      lastUserSendTs = Date.now();
       return;
     }
     if (d.type === 'sp-tts-stop') {
@@ -6509,7 +6576,10 @@
   };
   window.addEventListener('pointerdown', tryUnlockAutoAudioOnGesture, { capture: true, passive: true });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) tryUnlockAutoAudioOnGesture();
+    if (e.key === 'Enter' && !e.shiftKey) {
+      lastUserSendTs = Date.now();
+      tryUnlockAutoAudioOnGesture();
+    }
   }, { capture: true, passive: true });
 
   try {
