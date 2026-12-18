@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Heartbeat (反重力心跳保活)
 // @namespace    agy-rp-heartbeat-capsule
-// @version      1.0.2
+// @version      1.0.3
 // @description  反重力网页端与手机端心跳保活脚本：按对话独立开关，仅在空闲且无草稿时按设定间隔自动发送极简心跳指令以防 5 分钟缓存过期，支持 2/3/4 分钟档位、单次上限保护、立即心跳与 oat-cream 底部胶囊主题联动。
 // @author       Agy-RP
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
@@ -746,7 +746,7 @@
     if (!IS_TOP) return;
     const info = computeStatusInfo();
     const label = info.showMiniTimer
-      ? `保活 ${fmtTimer(info.remainSec)}`
+      ? fmtTimer(info.remainSec)
       : info.conv.enabled
       ? '保活中'
       : '保活';
@@ -798,7 +798,7 @@
     }
     if (pillTextEl) {
       pillTextEl.textContent = info.showMiniTimer
-        ? `保活 ${fmtTimer(info.remainSec)}`
+        ? fmtTimer(info.remainSec)
         : info.conv.enabled
         ? '保活中'
         : '保活';
@@ -849,8 +849,8 @@
         --hb-surface-hover: var(--cream-accent-soft, color-mix(in srgb, var(--cream-accent, #528974) 16%, transparent));
         --hb-text: var(--cream-text, #26302c);
         --hb-strong: var(--cream-strong, var(--cream-text, #1b2420));
-        --hb-sub: var(--cream-muted, #64736c);
-        --hb-muted: var(--cream-muted, #8a9790);
+        --hb-sub: var(--cream-text-sub, #64736c);
+        --hb-muted: var(--cream-text-muted, #8a9790);
         --hb-accent: var(--cream-accent, #528974);
         --hb-accent-text: #ffffff;
         --hb-heart: #d95668;
@@ -864,8 +864,8 @@
         --hb-surface-hover: var(--cream-accent-soft, rgba(255, 255, 255, 0.13));
         --hb-text: var(--cream-text, #e6ebf1);
         --hb-strong: var(--cream-strong, var(--cream-text, #f5f7fa));
-        --hb-sub: var(--cream-muted, #9aa5b4);
-        --hb-muted: var(--cream-muted, #7b8696);
+        --hb-sub: var(--cream-text-sub, #9aa5b4);
+        --hb-muted: var(--cream-text-muted, #7b8696);
         --hb-accent: var(--cream-accent, #6ea892);
         --hb-accent-text: #ffffff;
         --hb-heart: #e86c7d;
