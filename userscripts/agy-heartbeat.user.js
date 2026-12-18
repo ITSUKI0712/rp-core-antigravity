@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Heartbeat (反重力心跳保活)
 // @namespace    agy-rp-heartbeat-capsule
-// @version      1.0.1
+// @version      1.0.2
 // @description  反重力网页端与手机端心跳保活脚本：按对话独立开关，仅在空闲且无草稿时按设定间隔自动发送极简心跳指令以防 5 分钟缓存过期，支持 2/3/4 分钟档位、单次上限保护、立即心跳与 oat-cream 底部胶囊主题联动。
 // @author       Agy-RP
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
@@ -445,6 +445,12 @@
   document.addEventListener('paste', (e) => {
     if (e.target && e.target.closest && e.target.closest(`#${HOST_ID}`)) return;
     if (getComposerInput()) markFrameActivity();
+  }, true);
+
+  document.addEventListener('pointerdown', (e) => {
+    if (IS_TOP) return;
+    if (e.target && e.target.closest && e.target.closest(`#${HOST_ID}, #agy-cream-qr-dock`)) return;
+    postToTop({ type: 'agy-hb-outside-click' });
   }, true);
 
   document.addEventListener('click', (e) => {
@@ -964,6 +970,26 @@
         color: var(--hb-strong);
         white-space: nowrap;
       }
+      .hb-head-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .hb-close-btn {
+        padding: 4px 9px;
+        border-radius: 9px;
+        background: var(--hb-surface);
+        color: var(--hb-sub);
+        font-size: 11.5px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .hb-close-btn:hover {
+        background: var(--hb-surface-hover);
+        color: var(--hb-strong);
+      }
       .hb-status-pill {
         padding: 3px 10px;
         border-radius: 999px;
@@ -1182,20 +1208,24 @@
 
     while (panelEl.firstChild) panelEl.removeChild(panelEl.firstChild);
 
-    // 1. 顶栏
+    // 1. 顶栏（标题 + 状态胶囊 + 收起按钮）
     const head = makeEl('div', 'hb-head');
     const titleRow = makeEl('div', 'hb-title-row');
     titleRow.append(
       makeEl('span', 'hb-title-heart', '❤️'),
       makeEl('span', 'hb-title', '心跳保活')
     );
+    const headRight = makeEl('div', 'hb-head-right');
     const statusPill = makeEl(
       'span',
       `hb-status-pill${conv.enabled ? ' active' : ''}`,
       info.statusText,
       { id: 'hbStatusPill' }
     );
-    head.append(titleRow, statusPill);
+    const closeBtn = makeEl('button', 'hb-close-btn', '收起', { type: 'button' });
+    closeBtn.addEventListener('click', () => setPanelOpen(false));
+    headRight.append(statusPill, closeBtn);
+    head.append(titleRow, headRight);
 
     // 2. 自动保活开关卡片
     const toggleEnable = () => {
@@ -1480,6 +1510,11 @@
 
     if (data.type === 'agy-hb-activity') {
       handleTopActivity(data.ts);
+      return;
+    }
+
+    if (data.type === 'agy-hb-outside-click') {
+      if (panelOpen) setPanelOpen(false);
       return;
     }
 
