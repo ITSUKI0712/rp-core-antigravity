@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.8
+// @version      0.4.9
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -200,7 +200,8 @@
     return paras;
   }
 
-  const SP_AUTO_PLAY_IDLE_MS = 1800;
+  const SP_AUTO_PLAY_IDLE_MS = 1200;
+  const SP_AUTO_PLAY_WHILE_BUSY_MS = 2600;
   const SP_AUTO_PLAY_MIN_CHARS = 15;
 
   function computeAutoFloorDigest(paragraphs) {
@@ -415,6 +416,8 @@
     const subBaselineFloors = new WeakSet();
     const subAutoHandledKeys = new Set();
     let subBaselineReady = false;
+    const subBootAt = Date.now();
+    let subSawUserSend = false;
     let subPrevFloorsRef = [];
     let subAutoPending = null;
     let subAutoTimer = null;
@@ -470,43 +473,55 @@
 
     function evaluateSubAutoPlay() {
       if (!subAutoPlay || !subAutoPending) return;
-      const { el, fKey, lastDigest, lastChangedAt } = subAutoPending;
-      if (!el || !el.isConnected) {
-        subAutoPending = null;
-        return;
-      }
+      const { el, fKey, lastDigest, lastParagraphs, lastChangedAt } = subAutoPending;
       if (subAutoHandledKeys.has(fKey)) {
         subAutoPending = null;
         return;
       }
-      const paragraphs = extractSubParagraphs(el);
-      const curDigest = computeAutoFloorDigest(paragraphs);
-      if (curDigest && curDigest !== lastDigest) {
-        subAutoPending.lastDigest = curDigest;
-        subAutoPending.lastChangedAt = Date.now();
-        scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS);
-        return;
+      const stillConnected = Boolean(el && el.isConnected);
+      let paragraphs = Array.isArray(lastParagraphs) ? lastParagraphs : [];
+      let curDigest = lastDigest || '';
+      if (stillConnected) {
+        const freshParas = extractSubParagraphs(el);
+        const freshDigest = computeAutoFloorDigest(freshParas);
+        if (freshDigest) {
+          paragraphs = freshParas;
+          subAutoPending.lastParagraphs = freshParas.slice();
+          if (freshDigest !== lastDigest) {
+            subAutoPending.lastDigest = freshDigest;
+            subAutoPending.lastChangedAt = Date.now();
+            scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS);
+            return;
+          }
+          curDigest = freshDigest;
+        }
+      } else {
+        // 正文刚被折叠收进 Worked for 块而卸载：保留已缓存的完整正文立即放行，绝不丢弃
+        if (!paragraphs.length || !isEligibleAutoFloorParagraphs(paragraphs)) {
+          subAutoPending = null;
+          return;
+        }
       }
-      if (isDocumentCurrentlyGenerating(document, readLiveAgentBundleFromDoc(document)?.state)) {
-        scheduleSubAutoCheck(700);
-        return;
-      }
+      const generating = isDocumentCurrentlyGenerating(document, readLiveAgentBundleFromDoc(document)?.state);
       const elapsed = Date.now() - lastChangedAt;
-      if (elapsed < SP_AUTO_PLAY_IDLE_MS) {
-        scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS - elapsed + 60);
-        return;
+      if (stillConnected) {
+        // 页面已退出生成态：静止 1.2s 即播；页面仍在跑 CG/行动卡等后续工具：只要正文自己已静止 2.6s 且足够长，不等 CG 直接开播
+        const requiredIdle = generating ? SP_AUTO_PLAY_WHILE_BUSY_MS : SP_AUTO_PLAY_IDLE_MS;
+        if (elapsed < requiredIdle) {
+          scheduleSubAutoCheck(requiredIdle - elapsed + 60);
+          return;
+        }
       }
       subAutoPending = null;
-      if (subState.status !== 'idle') return;
       if (!isEligibleAutoFloorParagraphs(paragraphs)) return;
       subAutoHandledKeys.add(fKey);
-      subBaselineFloors.add(el);
+      if (el) subBaselineFloors.add(el);
       try {
         window.top.postMessage({
           type: 'sp-tts-auto-play-floor',
           floorKey: fKey,
           paragraphs,
-          digest: curDigest,
+          digest: curDigest || computeAutoFloorDigest(paragraphs),
         }, '*');
       } catch { /* ignore */ }
     }
@@ -525,11 +540,7 @@
         notifyTopHello(findSubAiFloors().length);
       }
       const generating = isDocumentCurrentlyGenerating(document, live);
-      if (generating) {
-        subSawGenerating = true;
-        subLivePendingDigest = '';
-        return;
-      }
+      if (generating) subSawGenerating = true;
       if (!subAutoPlay) {
         if (bundle) {
           const paras = extractLatestProseParagraphsFromLiveBundle(bundle);
@@ -560,12 +571,11 @@
         subLivePendingAt = now;
         return;
       }
-      const needWaitMs = subSawGenerating ? 450 : 1200;
+      const needWaitMs = generating ? SP_AUTO_PLAY_WHILE_BUSY_MS : (subSawGenerating ? 450 : SP_AUTO_PLAY_IDLE_MS);
       if (now - subLivePendingAt < needWaitMs) return;
       subLiveLastDigest = digest;
       subLivePendingDigest = '';
-      subSawGenerating = false;
-      if (subState.status !== 'idle') return;
+      if (!generating) subSawGenerating = false;
       if (!isEligibleAutoFloorParagraphs(paras)) return;
       try {
         window.top.postMessage({
@@ -579,6 +589,9 @@
 
     function trackSubFloorsForAutoPlay(floors) {
       if (!subBaselineReady) {
+        if (!floors.length && !subSawUserSend && !subSawGenerating && (Date.now() - subBootAt) < 2500) {
+          return;
+        }
         seedSubAutoBaseline(floors);
         return;
       }
@@ -609,6 +622,7 @@
       let targetEl = null;
       let targetKey = '';
       let targetDigest = '';
+      let targetParas = null;
       for (let i = floors.length - 1; i >= 0; i -= 1) {
         const el = floors[i];
         const fKey = getSubFloorKey(el);
@@ -619,15 +633,23 @@
         targetEl = el;
         targetKey = fKey;
         targetDigest = digest;
+        targetParas = paragraphs;
         break;
       }
-      if (!targetEl) return;
+      if (!targetEl) {
+        // 如果之前在观察的楼层刚被折叠卸载（不在 floors 里了），立刻走 evaluateSubAutoPlay 用缓存正文收尾
+        if (subAutoPending && subAutoPending.el && !subAutoPending.el.isConnected) {
+          scheduleSubAutoCheck(300);
+        }
+        return;
+      }
       if (!subAutoPending || subAutoPending.fKey !== targetKey) {
-        subAutoPending = { el: targetEl, fKey: targetKey, lastDigest: targetDigest, lastChangedAt: Date.now() };
+        subAutoPending = { el: targetEl, fKey: targetKey, lastDigest: targetDigest, lastParagraphs: targetParas.slice(), lastChangedAt: Date.now() };
         scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS);
       } else if (subAutoPending.lastDigest !== targetDigest) {
         subAutoPending.el = targetEl;
         subAutoPending.lastDigest = targetDigest;
+        subAutoPending.lastParagraphs = targetParas.slice();
         subAutoPending.lastChangedAt = Date.now();
         scheduleSubAutoCheck(SP_AUTO_PLAY_IDLE_MS);
       }
@@ -1029,6 +1051,8 @@
     // 监听子帧内发消息操作，通知顶层记录最近发送时间戳以防新窗首轮被吞成基线
     try {
       const notifyUserSend = () => {
+        subSawUserSend = true;
+        if (!subBaselineReady) seedSubAutoBaseline();
         try { window.top.postMessage({ type: 'sp-tts-user-send' }, '*'); } catch { /* ignore */ }
       };
       document.addEventListener('keydown', (e) => {
@@ -1657,6 +1681,7 @@
   let topPrevFloorsRef = [];
   let topAutoPending = null;
   let topAutoTimer = null;
+  let queuedAutoFloor = null;
   let ttsSubframeHref = '';
   let ttsSubframeCid = '';
   let bridgeAutoScope = '';
@@ -2392,8 +2417,17 @@
         if (ttsState.currentIndex + 1 < ttsState.segments.length) {
           playTtsSegmentAt(ttsState.currentIndex + 1, ttsState.sessionId);
         } else {
-          stopTtsPlayback({ keepVisible: false });
-          showToast('本段朗读完成');
+          const nextQueued = queuedAutoFloor;
+          queuedAutoFloor = null;
+          stopTtsPlayback({ keepVisible: false, preserveQueue: true });
+          if (nextQueued && ttsState.config.autoPlay) {
+            startParagraphsTtsPlayback(nextQueued.fKey, nextQueued.paragraphs, nextQueued.floorEl || null, {
+              isAuto: true,
+              digest: nextQueued.digest,
+            });
+          } else {
+            showToast('本段朗读完成');
+          }
         }
       });
       ttsAudioEl.addEventListener('pause', () => {
@@ -2470,7 +2504,8 @@
     }
   }
 
-  function stopTtsPlayback({ keepVisible = false } = {}) {
+  function stopTtsPlayback({ keepVisible = false, preserveQueue = false } = {}) {
+    if (!preserveQueue) queuedAutoFloor = null;
     if (ttsState.floorKey) {
       markFloorAutoHandled(ttsState.floorKey);
     }
@@ -2705,37 +2740,45 @@
 
   function evaluateTopAutoPlay() {
     if (!ttsState.config.autoPlay || !topAutoPending) return;
-    const { el, fKey, lastDigest, lastChangedAt } = topAutoPending;
-    if (!el || !el.isConnected) {
-      topAutoPending = null;
-      return;
-    }
+    const { el, fKey, lastDigest, lastParagraphs, lastChangedAt } = topAutoPending;
     if (autoHandledFloorKeys.has(fKey)) {
       topAutoPending = null;
       return;
     }
-    const paragraphs = extractFloorParagraphs(el);
-    const curDigest = computeAutoFloorDigest(paragraphs);
-    if (curDigest && curDigest !== lastDigest) {
-      topAutoPending.lastDigest = curDigest;
-      topAutoPending.lastChangedAt = Date.now();
-      scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS);
+    const stillConnected = Boolean(el && el.isConnected);
+    let paragraphs = Array.isArray(lastParagraphs) ? lastParagraphs : [];
+    let curDigest = lastDigest || '';
+    if (stillConnected) {
+      const freshParas = extractFloorParagraphs(el);
+      const freshDigest = computeAutoFloorDigest(freshParas);
+      if (freshDigest) {
+        paragraphs = freshParas;
+        topAutoPending.lastParagraphs = freshParas.slice();
+        if (freshDigest !== lastDigest) {
+          topAutoPending.lastDigest = freshDigest;
+          topAutoPending.lastChangedAt = Date.now();
+          scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS);
+          return;
+        }
+        curDigest = freshDigest;
+      }
+    } else if (!paragraphs.length || !isEligibleAutoFloorParagraphs(paragraphs)) {
+      topAutoPending = null;
       return;
     }
-    if (isDocumentCurrentlyGenerating(document, readLiveAgentBundleFromDoc(document)?.state)) {
-      scheduleTopAutoCheck(700);
-      return;
-    }
+    const generating = isDocumentCurrentlyGenerating(document, readLiveAgentBundleFromDoc(document)?.state);
     const elapsed = Date.now() - lastChangedAt;
-    if (elapsed < SP_AUTO_PLAY_IDLE_MS) {
-      scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS - elapsed + 60);
-      return;
+    if (stillConnected) {
+      const requiredIdle = generating ? SP_AUTO_PLAY_WHILE_BUSY_MS : SP_AUTO_PLAY_IDLE_MS;
+      if (elapsed < requiredIdle) {
+        scheduleTopAutoCheck(requiredIdle - elapsed + 60);
+        return;
+      }
     }
     topAutoPending = null;
-    if (ttsState.status !== 'idle') return;
     if (!isEligibleAutoFloorParagraphs(paragraphs)) return;
-    topBaselineFloors.add(el);
-    startParagraphsTtsPlayback(fKey, paragraphs, el, { isAuto: true, digest: curDigest });
+    if (el) topBaselineFloors.add(el);
+    startParagraphsTtsPlayback(fKey, paragraphs, stillConnected ? el : null, { isAuto: true, digest: curDigest || computeAutoFloorDigest(paragraphs) });
   }
 
   function trackTopFloorsForAutoPlay(floors) {
@@ -2761,6 +2804,7 @@
     let targetEl = null;
     let targetKey = '';
     let targetDigest = '';
+    let targetParas = null;
     for (let i = floors.length - 1; i >= 0; i -= 1) {
       const el = floors[i];
       const fKey = getFloorKey(el);
@@ -2771,15 +2815,22 @@
       targetEl = el;
       targetKey = fKey;
       targetDigest = digest;
+      targetParas = paragraphs;
       break;
     }
-    if (!targetEl) return;
+    if (!targetEl) {
+      if (topAutoPending && topAutoPending.el && !topAutoPending.el.isConnected) {
+        scheduleTopAutoCheck(300);
+      }
+      return;
+    }
     if (!topAutoPending || topAutoPending.fKey !== targetKey) {
-      topAutoPending = { el: targetEl, fKey: targetKey, lastDigest: targetDigest, lastChangedAt: Date.now() };
+      topAutoPending = { el: targetEl, fKey: targetKey, lastDigest: targetDigest, lastParagraphs: targetParas.slice(), lastChangedAt: Date.now() };
       scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS);
     } else if (topAutoPending.lastDigest !== targetDigest) {
       topAutoPending.el = targetEl;
       topAutoPending.lastDigest = targetDigest;
+      topAutoPending.lastParagraphs = targetParas.slice();
       topAutoPending.lastChangedAt = Date.now();
       scheduleTopAutoCheck(SP_AUTO_PLAY_IDLE_MS);
     }
@@ -2898,8 +2949,11 @@
     }
     if (isAuto) {
       if (!ttsState.config.autoPlay) return;
-      if (ttsState.status !== 'idle') return;
       if ((fKey && autoHandledFloorKeys.has(fKey)) || (digest && autoHandledDigests.has(digest))) return;
+      if (ttsState.status !== 'idle') {
+        queuedAutoFloor = { fKey, paragraphs: Array.isArray(paragraphs) ? paragraphs.slice() : [], floorEl, digest };
+        return;
+      }
     } else if (fKey && ttsState.floorKey === fKey && (ttsState.status === 'playing' || ttsState.status === 'paused' || ttsState.status === 'ready')) {
       toggleTtsPlayPause();
       return;
