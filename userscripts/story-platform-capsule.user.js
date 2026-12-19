@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.9
+// @version      0.4.10
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -388,6 +388,89 @@
     return joined.split(/\n+/).map((x) => x.trim()).filter(Boolean);
   }
 
+  const SP_DOCK_SHIMMER_STYLE_ID = 'sp-tts-dock-shimmer-style';
+  const SP_DOCK_SHIMMER_CSS = `
+    .sp-tts-dock-sage-shimmer {
+      background-color:#eff3ec !important;
+      background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%) !important;
+      background-size:260% 100% !important;
+      color:#213021 !important;
+      font-weight:600 !important;
+      border:0 !important;
+      animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite !important;
+    }
+    .sp-tts-dock-sage-shimmer.is-dark {
+      background-color:#28332a !important;
+      background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%) !important;
+      color:#F4F8F2 !important;
+      animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite !important;
+    }
+    @keyframes spTtsSageFlow {
+      0% { background-position:220% 50%; }
+      100% { background-position:-40% 50%; }
+    }
+    @keyframes spTtsSageGlow {
+      0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
+      50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
+    }
+    @keyframes spTtsSageGlowDark {
+      0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
+      50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
+    }
+  `;
+
+  function ensureDockShimmerStyleInRoot(root) {
+    if (!root) return;
+    try {
+      const existing = root.getElementById ? root.getElementById(SP_DOCK_SHIMMER_STYLE_ID) : root.querySelector?.(`#${SP_DOCK_SHIMMER_STYLE_ID}`);
+      if (existing) return;
+      const st = document.createElement('style');
+      st.id = SP_DOCK_SHIMMER_STYLE_ID;
+      st.textContent = SP_DOCK_SHIMMER_CSS;
+      if (root === document) (document.head || document.documentElement).appendChild(st);
+      else root.appendChild(st);
+    } catch { /* ignore */ }
+  }
+
+  function syncQrDockTtsPillInDoc(doc, { shouldShow = true, shimmer = false, isDark = false, dockLabel = '' } = {}) {
+    try {
+      const rootDoc = doc || document;
+      ensureDockShimmerStyleInRoot(rootDoc);
+      const containers = [];
+      const pushUnique = (n) => { if (n && !containers.includes(n)) containers.push(n); };
+      pushUnique(rootDoc.getElementById?.('agy-cream-qr-dock'));
+      pushUnique(rootDoc.getElementById?.('agy-cream-switcher-host'));
+      rootDoc.querySelectorAll?.('[data-agy-qr-dock], .agy-qr-dock').forEach(pushUnique);
+      if (!containers.length) return;
+      const wantLbl = String(dockLabel || '').trim();
+      const applyBtn = (btn) => {
+        if (shouldShow) btn.style.setProperty('display', 'inline-flex', 'important');
+        else btn.style.setProperty('display', 'none', 'important');
+        btn.classList.toggle('sp-tts-dock-sage-shimmer', Boolean(shimmer));
+        btn.classList.toggle('is-dark', Boolean(isDark));
+      };
+      for (const box of containers) {
+        const searchRoots = [box];
+        if (box.shadowRoot) {
+          ensureDockShimmerStyleInRoot(box.shadowRoot);
+          searchRoots.push(box.shadowRoot);
+        }
+        for (const r of searchRoots) {
+          const matched = new Set(
+            r.querySelectorAll('button[title="语音朗读控制"], [data-qr-id="story-platform-tts"], [data-id="story-platform-tts"]')
+          );
+          r.querySelectorAll('button').forEach((b) => {
+            const txt = String(b.textContent || '').trim();
+            if ((wantLbl && txt === wantLbl) || /^(?:自动准备|自动合成|自动朗读|点此开播)/.test(txt)) {
+              matched.add(b);
+            }
+          });
+          matched.forEach(applyBtn);
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
   // =========================================================================
   // 聊天子帧轻量挂载器（antigravity 网页端正文位于子 iframe 内）
   // =========================================================================
@@ -771,56 +854,13 @@
     }
 
     function syncSubQrDockTtsPill() {
-      try {
-        ensureSubStyle();
-        const docks = [];
-        const d1 = document.getElementById('agy-cream-qr-dock');
-        if (d1) docks.push(d1);
-        document.querySelectorAll('[data-agy-qr-dock], .agy-qr-dock').forEach((n) => {
-          if (!docks.includes(n)) docks.push(n);
-        });
-        if (!docks.length) return;
-        const shouldShow = subShowFloorButton || subAutoPlay || Boolean(subState.capsuleShimmer);
-        const applyBtn = (btn) => {
-          if (shouldShow) {
-            btn.style.setProperty('display', 'inline-flex', 'important');
-          } else {
-            btn.style.setProperty('display', 'none', 'important');
-          }
-          btn.classList.toggle('sp-tts-dock-sage-shimmer', Boolean(subState.capsuleShimmer));
-          btn.classList.toggle('is-dark', Boolean(subState.capsuleDark));
-        };
-        for (const dock of docks) {
-          const roots = [dock];
-          if (dock.shadowRoot) {
-            roots.push(dock.shadowRoot);
-            if (!dock.shadowRoot.getElementById(SUB_STYLE_ID)) {
-              const mainSt = document.getElementById(SUB_STYLE_ID);
-              if (mainSt) {
-                const clone = document.createElement('style');
-                clone.id = SUB_STYLE_ID;
-                clone.textContent = mainSt.textContent;
-                dock.shadowRoot.appendChild(clone);
-              }
-            }
-          }
-          for (const root of roots) {
-            const matched = new Set(
-              root.querySelectorAll('button[title="语音朗读控制"], [data-qr-id="story-platform-tts"], [data-id="story-platform-tts"]')
-            );
-            const wantLbl = String(subState.dockLabel || '').trim();
-            if (wantLbl) {
-              root.querySelectorAll('button').forEach((b) => {
-                const txt = String(b.textContent || '').trim();
-                if (txt === wantLbl || /^(?:自动准备|自动合成|自动朗读|点此开播)/.test(txt)) {
-                  matched.add(b);
-                }
-              });
-            }
-            matched.forEach(applyBtn);
-          }
-        }
-      } catch { /* ignore */ }
+      ensureSubStyle();
+      syncQrDockTtsPillInDoc(document, {
+        shouldShow: subShowFloorButton || subAutoPlay || Boolean(subState.capsuleShimmer),
+        shimmer: Boolean(subState.capsuleShimmer),
+        isDark: Boolean(subState.capsuleDark),
+        dockLabel: String(subState.dockLabel || ''),
+      });
     }
 
     function getSubFloorKey(el) {
@@ -2644,10 +2684,10 @@
       if (err?.name === 'AbortError') return;
       if (err?.name === 'NotAllowedError') {
         ttsState.status = 'ready';
-        ttsState.errorText = '音频已准备好，轻点下方开播即可收听';
-        ttsState.panelOpen = true;
+        ttsState.errorText = '音频已准备好，轻点胶囊即可开播';
         renderTtsMiniPlayer();
         syncTtsFloorButtons();
+        showToast('音频已就绪，轻点底部「点此开播」即可收听');
         return;
       }
       const msg = err?.message || '语音合成失败';
@@ -2986,9 +3026,10 @@
     const target = cfg.bufferMode === 'full'
       ? segments.length
       : (cfg.bufferMode === 'stream' ? 1 : Math.min(segments.length, Math.max(2, Math.min(5, Number(cfg.bufferCount || 3)))));
+    ttsState.readyCount = 0;
+    ttsState.readyTarget = target;
     ttsState.status = target > 1 ? 'preparing' : 'loading';
-    if (isAuto || (cfg.bufferMode === 'full' && target > 1)) ttsState.panelOpen = true;
-    if (isAuto) showToast('已检测到新正文，正在自动准备朗读…');
+    if (!isAuto && cfg.bufferMode === 'full' && target > 1) ttsState.panelOpen = true;
     renderTtsMiniPlayer();
     syncTtsFloorButtons();
     startContinuousTtsSynthesis(0, sid, target);
@@ -3487,6 +3528,19 @@
         badge: 0,
         icon: '',
       });
+    }
+    const syncTopDockShimmer = () => {
+      syncQrDockTtsPillInDoc(document, {
+        shouldShow: ttsState.config.showFloorButton !== false || Boolean(ttsState.config.autoPlay) || ttsActive,
+        shimmer: isTtsCapsuleShimmerActive(),
+        isDark: state.tokens?.mode === 'dark',
+        dockLabel: buildTtsDockLabel(),
+      });
+    };
+    syncTopDockShimmer();
+    if (isTtsCapsuleShimmerActive()) {
+      setTimeout(syncTopDockShimmer, 80);
+      setTimeout(syncTopDockShimmer, 260);
     }
   }
 
