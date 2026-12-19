@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.10
+// @version      0.4.11
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -448,6 +448,43 @@
         else btn.style.setProperty('display', 'none', 'important');
         btn.classList.toggle('sp-tts-dock-sage-shimmer', Boolean(shimmer));
         btn.classList.toggle('is-dark', Boolean(isDark));
+        if (shimmer) {
+          const modeKey = isDark ? 'dark' : 'light';
+          if (btn.dataset.spSageApplied === modeKey) return;
+          if (btn.dataset.spOrigCss === undefined) {
+            btn.dataset.spOrigCss = btn.getAttribute('style') || '';
+          }
+          btn.dataset.spSageApplied = modeKey;
+          const bgColor = isDark ? '#28332a' : '#eff3ec';
+          const bgImg = isDark
+            ? 'linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%)'
+            : 'linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%)';
+          const fgColor = isDark ? '#F4F8F2' : '#213021';
+          const anim = isDark
+            ? 'spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite'
+            : 'spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite';
+          btn.style.setProperty('background-color', bgColor, 'important');
+          btn.style.setProperty('background-image', bgImg, 'important');
+          btn.style.setProperty('background-size', '260% 100%', 'important');
+          btn.style.setProperty('color', fgColor, 'important');
+          btn.style.setProperty('font-weight', '600', 'important');
+          btn.style.setProperty('animation', anim, 'important');
+          btn.querySelectorAll?.('span').forEach((sp) => {
+            if (sp.dataset.spOrigCss === undefined) sp.dataset.spOrigCss = sp.getAttribute('style') || '';
+            sp.style.setProperty('color', fgColor, 'important');
+          });
+        } else if (btn.dataset.spOrigCss !== undefined) {
+          btn.setAttribute('style', btn.dataset.spOrigCss);
+          delete btn.dataset.spOrigCss;
+          delete btn.dataset.spSageApplied;
+          if (!shouldShow) btn.style.setProperty('display', 'none', 'important');
+          btn.querySelectorAll?.('span').forEach((sp) => {
+            if (sp.dataset.spOrigCss !== undefined) {
+              sp.setAttribute('style', sp.dataset.spOrigCss);
+              delete sp.dataset.spOrigCss;
+            }
+          });
+        }
       };
       for (const box of containers) {
         const searchRoots = [box];
