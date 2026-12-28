@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.11
+// @version      0.4.12
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -1438,6 +1438,8 @@
   const TTS_CONFIG_KEY = 'story_platform_tts_config_v1';
   const TTS_VOICES_KEY = 'story_platform_tts_voices_v1';
   const TTS_GENDER_MAP_KEY = 'story_platform_tts_voice_genders_v1';
+  const TTS_NOTES_MAP_KEY = 'story_platform_tts_voice_notes_v1';
+  const TTS_PRESET_TAGS = ['活泼', '沉稳', '温柔', '御姐', '清冷', '磁性', '爽朗', '少年', '知性', '低沉', '干练', '俏皮'];
   const TTS_AUDIO_CACHE_NAME = 'story-platform-tts-audio-v1';
   const TTS_SPEED_STEPS = [0.85, 0.95, 1.0, 1.1, 1.2, 1.3];
   const TTS_DEFAULT_CONFIG = Object.freeze({
@@ -1582,6 +1584,7 @@
     if (!snap || typeof snap !== 'object') return;
     if (snap.config) writeStorageJson(TTS_CONFIG_KEY, normalizeTtsConfig(snap.config));
     if (snap.voiceGenders && typeof snap.voiceGenders === 'object') writeStorageJson(TTS_GENDER_MAP_KEY, snap.voiceGenders);
+    if (snap.voiceNotes && typeof snap.voiceNotes === 'object') writeStorageJson(TTS_NOTES_MAP_KEY, snap.voiceNotes);
     if (Array.isArray(snap.voices)) writeStorageJson(TTS_VOICES_KEY, snap.voices);
   }
 
@@ -1635,6 +1638,9 @@
     if (remoteTts.voiceGenders && typeof remoteTts.voiceGenders === 'object') {
       ttsState.voiceGenders = { ...remoteTts.voiceGenders };
     }
+    if (remoteTts.voiceNotes && typeof remoteTts.voiceNotes === 'object') {
+      ttsState.voiceNotes = { ...remoteTts.voiceNotes };
+    }
     if (Array.isArray(remoteTts.voices)) {
       ttsState.voices = remoteTts.voices;
     }
@@ -1644,6 +1650,7 @@
     writeTtsReadonlySnapshot({
       config: ttsState.config,
       voiceGenders: ttsState.voiceGenders,
+      voiceNotes: ttsState.voiceNotes,
       voices: ttsState.voices,
     });
     if (ttsAudioEl) {
@@ -1705,15 +1712,20 @@
     roleScopeFilter: 'all', // 'all' | 'card' | 'global'
     voices: loadCachedTtsVoices(),
     voiceGenders: readStorageJson(TTS_GENDER_MAP_KEY, {}),
+    voiceNotes: readStorageJson(TTS_NOTES_MAP_KEY, {}),
     voicesLoading: false,
     voicesError: '',
     voiceTierFilter: 'all', // 'all' | 'private' | 'public'
     voiceGenderFilter: 'all', // 'all' | 'f' | 'm' | 'n' | 'u'
     voiceLangFilter: 'all',
+    voiceTagFilter: '',
     voiceSearch: '',
+    pickerSearch: '',
     showPreviewInput: false,
     pickerTarget: null, // { kind, title, emptyLabel, currentVal, charName, charScope }
     genderDialogVoiceId: '',
+    tagDialogVoiceId: '',
+    tagDraft: { presetTags: [], customText: '', note: '' },
     newCharDraft: { name: '', aliases: '', scope: 'card', voiceId: '' },
     previewText: '晚上好，外面的雨刚停，先把茶喝了吧。',
     previewingVoiceId: '',
@@ -1973,6 +1985,60 @@
       })
       .catch((err) => showToast(err?.message || '保存性别失败'));
     return next;
+  }
+
+  function getVoiceNoteEntry(voiceId) {
+    const raw = ttsState.voiceNotes?.[voiceId];
+    if (!raw || typeof raw !== 'object') return { tags: [], note: '' };
+    const tags = Array.isArray(raw.tags) ? raw.tags.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    const note = String(raw.note || '').trim();
+    return { tags, note };
+  }
+
+  function collectUsedVoiceTags() {
+    const set = new Set();
+    for (const v of (ttsState.voices || [])) {
+      const entry = getVoiceNoteEntry(v.id);
+      for (const t of entry.tags) set.add(t);
+    }
+    return Array.from(set);
+  }
+
+  function matchesVoiceQuery(v, qText) {
+    if (!qText) return true;
+    const entry = getVoiceNoteEntry(v.id);
+    const hay = `${v.id} ${v.title} ${v.description} ${(v.tags || []).join(' ')} ${entry.tags.join(' ')} ${entry.note}`.toLowerCase();
+    return hay.includes(qText);
+  }
+
+  function setVoiceNote(voiceId, entry) {
+    if (!voiceId) return false;
+    if (!state.bridgeWin) {
+      showToast('请先打开一次故事月台侧栏');
+      return false;
+    }
+    const cleanTags = Array.isArray(entry?.tags)
+      ? Array.from(new Set(entry.tags.map((x) => String(x || '').trim().slice(0, 20)).filter(Boolean))).slice(0, 16)
+      : [];
+    const cleanNote = String(entry?.note || '').trim().slice(0, 120);
+    const payloadVal = (cleanTags.length || cleanNote) ? { tags: cleanTags, note: cleanNote } : null;
+    const nextNotes = { ...(ttsState.voiceNotes || {}) };
+    if (payloadVal) nextNotes[voiceId] = payloadVal;
+    else delete nextNotes[voiceId];
+    ttsState.voiceNotes = nextNotes;
+    writeTtsReadonlySnapshot({ voiceNotes: nextNotes });
+    sendBridgeAction('saveTtsConfig', {
+      saveName: state.data?.activeSave || '',
+      voiceNotes: { [voiceId]: payloadVal },
+    }, 10000)
+      .then((res) => {
+        if (res?.tts) {
+          applyDesktopTtsSnapshot(res.tts);
+          if (state.data) state.data = { ...state.data, tts: res.tts };
+        }
+      })
+      .catch((err) => showToast(err?.message || '保存标签失败'));
+    return true;
   }
 
   function normalizeVoiceList(raw) {
@@ -4017,22 +4083,18 @@
     return out;
   }
 
-  function renderVoicePickerSheet() {
-    const mask = shadowRoot?.getElementById('spVoicePickerMask');
-    const titleEl = shadowRoot?.getElementById('spVoicePickerTitle');
+  function renderVoicePickerList() {
     const listEl = shadowRoot?.getElementById('spVoicePickerList');
-    if (!mask || !titleEl || !listEl) return;
     const target = ttsState.pickerTarget;
-    if (!target) {
-      mask.hidden = true;
-      clearNode(listEl);
-      return;
-    }
-    mask.hidden = false;
-    titleEl.textContent = target.title || '选择音色';
+    if (!listEl || !target) return;
 
-    const voices = ttsState.voices || [];
+    const q = String(ttsState.pickerSearch || '').trim().toLowerCase();
+    const voices = (ttsState.voices || []).filter((v) => matchesVoiceQuery(v, q));
     const priv = voices.filter((v) => v.isPrivate);
+    const privF = priv.filter((v) => getEffectiveVoiceGender(v) === 'f');
+    const privM = priv.filter((v) => getEffectiveVoiceGender(v) === 'm');
+    const privN = priv.filter((v) => getEffectiveVoiceGender(v) === 'n');
+    const privU = priv.filter((v) => getEffectiveVoiceGender(v) === 'u');
     const pub = voices.filter((v) => !v.isPrivate);
     const pubF = pub.filter((v) => getEffectiveVoiceGender(v) === 'f');
     const pubM = pub.filter((v) => getEffectiveVoiceGender(v) === 'm');
@@ -4047,63 +4109,129 @@
       return first ? first.toUpperCase() : '';
     };
 
-    const makeOptBtn = (v, withGender) => {
+    const makeOptBtn = (v) => {
       const selected = Boolean(target.currentVal && target.currentVal === v.id);
-      const meta = [];
-      if (withGender) {
-        const g = getEffectiveVoiceGender(v);
-        if (g !== 'u') meta.push(formatVoiceGenderLabel(g));
-      }
       const lt = langTextOf(v);
-      if (lt) meta.push(lt);
+      const noteEntry = getVoiceNoteEntry(v.id);
+      const subLine = [...noteEntry.tags, noteEntry.note].filter(Boolean).join(' · ');
       return h('button', {
         type: 'button',
         className: `sp-picker-opt${selected ? ' is-selected' : ''}`,
         'data-vp-val': v.id,
       },
-        h('span', { className: 'sp-picker-opt-name' }, v.title),
-        h('span', { className: 'sp-picker-opt-meta' },
-          meta.join(' · '),
-          selected ? h('span', { className: 'sp-picker-check' }, '✓') : null,
+        h('div', { className: 'sp-picker-opt-top' },
+          h('span', { className: 'sp-picker-opt-name' }, v.title),
+          h('span', { className: 'sp-picker-opt-meta' },
+            lt,
+            selected ? h('span', { className: 'sp-picker-check' }, '✓') : null,
+          ),
         ),
+        subLine ? h('div', { className: 'sp-picker-opt-tags' }, subLine) : null,
       );
     };
 
-    const nodes = [
-      h('button', {
-        type: 'button',
-        className: `sp-picker-opt${!target.currentVal ? ' is-selected' : ''}`,
-        'data-vp-val': '',
-      },
-        h('span', { className: 'sp-picker-opt-name' }, target.emptyLabel || '跟随默认音色'),
-        h('span', { className: 'sp-picker-opt-meta' }, !target.currentVal ? h('span', { className: 'sp-picker-check' }, '✓') : null),
-      ),
-    ];
+    const nodes = [];
+    if (!q) {
+      nodes.push(
+        h('button', {
+          type: 'button',
+          className: `sp-picker-opt${!target.currentVal ? ' is-selected' : ''}`,
+          'data-vp-val': '',
+        },
+          h('div', { className: 'sp-picker-opt-top' },
+            h('span', { className: 'sp-picker-opt-name' }, target.emptyLabel || '跟随默认音色'),
+            h('span', { className: 'sp-picker-opt-meta' }, !target.currentVal ? h('span', { className: 'sp-picker-check' }, '✓') : null),
+          ),
+        ),
+      );
+    }
 
-    if (priv.length) {
-      nodes.push(h('div', { className: 'sp-picker-group' }, '我的私有声音库'));
-      for (const v of priv) nodes.push(makeOptBtn(v, true));
-    }
-    if (pubF.length) {
-      nodes.push(h('div', { className: 'sp-picker-group' }, '公共 · 女声'));
-      for (const v of pubF) nodes.push(makeOptBtn(v, false));
-    }
-    if (pubM.length) {
-      nodes.push(h('div', { className: 'sp-picker-group' }, '公共 · 男声'));
-      for (const v of pubM) nodes.push(makeOptBtn(v, false));
-    }
-    if (pubN.length) {
-      nodes.push(h('div', { className: 'sp-picker-group' }, '公共 · 中性'));
-      for (const v of pubN) nodes.push(makeOptBtn(v, false));
-    }
-    if (pubU.length) {
-      nodes.push(h('div', { className: 'sp-picker-group' }, '公共 · 未分类'));
-      for (const v of pubU) nodes.push(makeOptBtn(v, false));
-    }
-    if (!voices.length) {
+    const addGroup = (title, arr) => {
+      if (!arr.length) return;
+      nodes.push(h('div', { className: 'sp-picker-group' }, title));
+      for (const v of arr) nodes.push(makeOptBtn(v));
+    };
+    addGroup('私有 · 女声', privF);
+    addGroup('私有 · 男声', privM);
+    addGroup('私有 · 中性', privN);
+    addGroup('私有 · 未分类', privU);
+    addGroup('公共 · 女声', pubF);
+    addGroup('公共 · 男声', pubM);
+    addGroup('公共 · 中性', pubN);
+    addGroup('公共 · 未分类', pubU);
+    if (!(ttsState.voices || []).length) {
       nodes.push(h('div', { className: 'igs-source-filter-note', style: { textAlign: 'center', padding: '14px 4px' } }, '暂未拉取声音库，请先到「声音库」点刷新'));
+    } else if (!voices.length) {
+      nodes.push(h('div', { className: 'igs-source-filter-note', style: { textAlign: 'center', padding: '14px 4px' } }, '没有匹配的音色'));
     }
     setNodeChildren(listEl, nodes);
+  }
+
+  function renderVoicePickerSheet() {
+    const mask = shadowRoot?.getElementById('spVoicePickerMask');
+    const titleEl = shadowRoot?.getElementById('spVoicePickerTitle');
+    const listEl = shadowRoot?.getElementById('spVoicePickerList');
+    const searchEl = shadowRoot?.getElementById('spVoicePickerSearch');
+    if (!mask || !titleEl || !listEl) return;
+    const target = ttsState.pickerTarget;
+    if (!target) {
+      mask.hidden = true;
+      ttsState.pickerSearch = '';
+      if (searchEl) searchEl.value = '';
+      clearNode(listEl);
+      return;
+    }
+    mask.hidden = false;
+    titleEl.textContent = target.title || '选择音色';
+    if (searchEl) searchEl.value = ttsState.pickerSearch || '';
+    renderVoicePickerList();
+  }
+
+  function renderTagDialogPresets() {
+    const gridEl = shadowRoot?.getElementById('spTagPresetGrid');
+    if (!gridEl) return;
+    const chosen = ttsState.tagDraft?.presetTags || [];
+    setNodeChildren(
+      gridEl,
+      TTS_PRESET_TAGS.map((t) => h('button', {
+        type: 'button',
+        className: `sp-preset-chip${chosen.includes(t) ? ' is-active' : ''}`,
+        'data-toggle-preset-tag': t,
+      }, t)),
+    );
+  }
+
+  function renderTagDialog() {
+    const mask = shadowRoot?.getElementById('spTagMask');
+    const titleEl = shadowRoot?.getElementById('spTagTitle');
+    const customEl = shadowRoot?.getElementById('spTagCustomInput');
+    const noteEl = shadowRoot?.getElementById('spTagNoteInput');
+    if (!mask || !titleEl) return;
+    const vid = ttsState.tagDialogVoiceId || '';
+    const v = vid ? (ttsState.voices || []).find((x) => x.id === vid) : null;
+    if (!v) {
+      mask.hidden = true;
+      return;
+    }
+    mask.hidden = false;
+    titleEl.textContent = `标签与备注 · ${v.title || v.id}`;
+    if (customEl) customEl.value = ttsState.tagDraft?.customText || '';
+    if (noteEl) noteEl.value = ttsState.tagDraft?.note || '';
+    renderTagDialogPresets();
+  }
+
+  function openTagDialogForVoice(voiceId) {
+    const v = (ttsState.voices || []).find((x) => x.id === voiceId);
+    if (!v) return;
+    const entry = getVoiceNoteEntry(voiceId);
+    const presetSet = new Set(TTS_PRESET_TAGS);
+    ttsState.tagDialogVoiceId = voiceId;
+    ttsState.tagDraft = {
+      presetTags: entry.tags.filter((t) => presetSet.has(t)),
+      customText: entry.tags.filter((t) => !presetSet.has(t)).join(' '),
+      note: entry.note,
+    };
+    renderTagDialog();
   }
 
   function renderGenderDialog() {
@@ -4318,20 +4446,60 @@
     );
   }
 
+  function renderTtsVoiceTagBar() {
+    const usedTags = collectUsedVoiceTags();
+    if (!usedTags.length) {
+      if (ttsState.voiceTagFilter) ttsState.voiceTagFilter = '';
+      return null;
+    }
+    if (ttsState.voiceTagFilter && !usedTags.includes(ttsState.voiceTagFilter)) {
+      ttsState.voiceTagFilter = '';
+    }
+    const cur = ttsState.voiceTagFilter || '';
+    return h('div', { className: 'sp-tts-tag-bar' },
+      h('button', {
+        type: 'button',
+        className: `sp-tts-tag-filter-chip${cur === '' ? ' is-active' : ''}`,
+        'data-tts-tag-filter': '',
+      }, '全部风格'),
+      ...usedTags.map((t) => h('button', {
+        type: 'button',
+        className: `sp-tts-tag-filter-chip${cur === t ? ' is-active' : ''}`,
+        'data-tts-tag-filter': t,
+      }, t)),
+    );
+  }
+
+  function refreshTtsVoiceListInPlace() {
+    const barWrap = shadowRoot?.getElementById('ttsVoiceTagBarWrap');
+    if (barWrap) {
+      const bar = renderTtsVoiceTagBar();
+      setNodeChildren(barWrap, bar ? [bar] : []);
+    }
+    const wrap = shadowRoot?.getElementById('ttsVoiceListWrap');
+    if (wrap) {
+      const prevList = wrap.querySelector('.sp-tts-voice-list');
+      const prevScroll = prevList ? prevList.scrollTop : 0;
+      setNodeChildren(wrap, renderTtsVoiceCardsList());
+      const nextList = wrap.querySelector('.sp-tts-voice-list');
+      if (nextList && prevScroll > 0) nextList.scrollTop = prevScroll;
+    }
+  }
+
   function renderTtsVoiceCardsList() {
     const voices = ttsState.voices || [];
     const tier = ttsState.voiceTierFilter || 'all';
     const gFilter = ttsState.voiceGenderFilter || 'all';
     const lang = ttsState.voiceLangFilter || 'all';
+    const tagFilter = ttsState.voiceTagFilter || '';
     const qText = String(ttsState.voiceSearch || '').trim().toLowerCase();
     const filtered = voices.filter((v) => {
       if (tier === 'private' && !v.isPrivate) return false;
       if (tier === 'public' && v.isPrivate) return false;
       if (gFilter !== 'all' && getEffectiveVoiceGender(v) !== gFilter) return false;
       if (lang !== 'all' && !(v.languages || []).includes(lang)) return false;
-      if (!qText) return true;
-      const hay = `${v.id} ${v.title} ${v.description} ${(v.tags || []).join(' ')}`.toLowerCase();
-      return hay.includes(qText);
+      if (tagFilter && !getVoiceNoteEntry(v.id).tags.includes(tagFilter)) return false;
+      return matchesVoiceQuery(v, qText);
     });
     if (!filtered.length) {
       const emptyMsg = !voices.length
@@ -4348,6 +4516,8 @@
       const isDefDlg = cfg.defaultDialogueVoice === v.id;
       const g = getEffectiveVoiceGender(v);
       const langText = (v.languages || []).map((x) => (x === 'zh' ? '中文' : (x === 'ja' ? '日文' : (x === 'en' ? '英文' : x)))).join('/');
+      const noteEntry = getVoiceNoteEntry(v.id);
+      const hasNoteMeta = noteEntry.tags.length > 0 || Boolean(noteEntry.note);
       const metaParts = [];
       if (g !== 'u') metaParts.push(formatVoiceGenderLabel(g));
       if (langText) metaParts.push(langText);
@@ -4367,18 +4537,30 @@
           }, isPreviewing ? '合成中…' : '试听'),
         ),
         metaParts.length ? h('div', { className: 'igs-source-filter-note' }, metaParts.join(' · ')) : null,
+        noteEntry.tags.length
+          ? h('div', { className: 'sp-tts-tags-row' }, noteEntry.tags.map((tg) => h('span', { className: 'sp-tts-style-tag' }, tg)))
+          : null,
+        noteEntry.note ? h('div', { className: 'sp-tts-note-text' }, noteEntry.note) : null,
         h('div', { className: 'sp-tts-card-foot' },
           h('div', { className: 'igs-inline-actions' },
             h('button', { type: 'button', className: 'igs-review-link is-primary', 'data-tts-set-narrator': v.id }, '设为旁白'),
             h('span', { style: 'opacity:.35' }, '·'),
             h('button', { type: 'button', className: 'igs-review-link', 'data-tts-set-def-dlg': v.id }, '设为默认台词'),
           ),
-          h('button', {
-            type: 'button',
-            className: 'sp-tts-gender-link',
-            'data-tts-cycle-gender': v.id,
-            title: '点击切换女声 / 男声 / 未标',
-          }, g === 'u' ? '标性别' : '改性别'),
+          h('div', { className: 'sp-tts-foot-right' },
+            h('button', {
+              type: 'button',
+              className: 'sp-tts-gender-link',
+              'data-tts-edit-tags': v.id,
+            }, hasNoteMeta ? '改标签' : '打标签'),
+            h('span', { style: 'opacity:.35' }, '·'),
+            h('button', {
+              type: 'button',
+              className: 'sp-tts-gender-link',
+              'data-tts-cycle-gender': v.id,
+              title: '点击切换女声 / 男声 / 未标',
+            }, g === 'u' ? '标性别' : '改性别'),
+          ),
         ),
       );
     };
@@ -4645,8 +4827,9 @@
             ),
           ),
           h('label', { className: 'igs-settings-field' },
-            h('input', { id: 'ttsVoiceSearch', value: ttsState.voiceSearch, placeholder: '搜索音色名、声优或风格…' }),
+            h('input', { id: 'ttsVoiceSearch', value: ttsState.voiceSearch, placeholder: '搜索音色名、声优、标签或备注…' }),
           ),
+          h('div', { id: 'ttsVoiceTagBarWrap' }, renderTtsVoiceTagBar()),
           h('div', { id: 'ttsVoiceListWrap' }, renderTtsVoiceCardsList()),
         ),
       );
@@ -5447,11 +5630,34 @@
         .sp-picker-list { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:0 12px 14px; display:flex; flex-direction:column; gap:4px; }
         .sp-picker-group { display:flex; align-items:center; gap:10px; padding:10px 4px 4px; font-size:11px; font-weight:600; color:var(--igs-settings-ink-3); text-align:center; }
         .sp-picker-group::before, .sp-picker-group::after { content:""; flex:1; height:1px; background:var(--igs-settings-line-strong); }
-        .sp-picker-opt { width:100%; min-height:36px; padding:7px 10px; border:0; border-radius:7px; background:var(--igs-settings-surface); color:var(--igs-settings-ink); font:inherit; font-size:12.5px; display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer; text-align:left; }
-        .sp-picker-opt.is-selected { background:var(--igs-settings-highlight); font-weight:600; }
+        .sp-picker-search-wrap { padding:0 12px 8px; flex-shrink:0; }
+        .sp-picker-search { width:100%; border:0; outline:none; border-radius:6px; background:var(--igs-settings-field); color:var(--igs-settings-ink); font:inherit; font-size:12px; padding:7px 10px; }
+        .sp-picker-search:focus { background:var(--igs-settings-raised); }
+        .sp-picker-opt { width:100%; min-height:36px; padding:7px 10px; border:0; border-radius:7px; background:var(--igs-settings-surface); color:var(--igs-settings-ink); font:inherit; font-size:12.5px; display:flex; flex-direction:column; align-items:stretch; gap:3px; cursor:pointer; text-align:left; }
+        .sp-picker-opt:hover { background:var(--igs-settings-field); }
+        .sp-picker-opt.is-selected { background:var(--igs-settings-highlight); }
+        .sp-picker-opt-top { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-width:0; }
         .sp-picker-opt-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+        .sp-picker-opt.is-selected .sp-picker-opt-name { font-weight:600; }
+        .sp-picker-opt-tags { font-size:11px; color:var(--igs-settings-ink-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; width:100%; }
         .sp-picker-opt-meta { font-size:11px; color:var(--igs-settings-ink-3); font-weight:400; white-space:nowrap; flex-shrink:0; display:inline-flex; align-items:center; gap:6px; }
         .sp-picker-check { color:var(--igs-settings-accent); font-weight:700; }
+        .sp-tts-tag-bar { display:flex; align-items:center; gap:6px; overflow-x:auto; scrollbar-width:none; padding-bottom:1px; }
+        .sp-tts-tag-bar::-webkit-scrollbar { display:none; }
+        .sp-tts-tag-filter-chip { flex:0 0 auto; height:24px; padding:0 9px; border:0; border-radius:999px; background:var(--igs-settings-field); color:var(--igs-settings-ink-3); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
+        .sp-tts-tag-filter-chip:hover { background:var(--igs-settings-highlight); color:var(--igs-settings-ink); }
+        .sp-tts-tag-filter-chip.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); font-weight:600; }
+        .sp-tts-tags-row { display:flex; flex-wrap:wrap; align-items:center; gap:5px; min-width:0; }
+        .sp-tts-style-tag { display:inline-flex; align-items:center; height:20px; padding:0 7px; border-radius:4px; background:var(--igs-settings-raised); color:var(--igs-settings-ink-2); font-size:11px; font-weight:500; white-space:nowrap; }
+        .sp-tts-note-text { font-size:11.5px; line-height:1.45; color:var(--igs-settings-ink-3); word-break:break-word; }
+        .sp-tts-foot-right { display:inline-flex; align-items:center; gap:3px; flex-shrink:0; }
+        .sp-tag-mask { position:absolute; inset:0; z-index:26; background:rgba(0,0,0,.34); display:flex; align-items:center; justify-content:center; padding:14px; }
+        .sp-tag-dialog { width:min(332px, 100%); max-height:86%; overflow-y:auto; background:var(--igs-settings-shell-bg); color:var(--igs-settings-ink); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:11px; }
+        .sp-preset-grid { display:flex; flex-wrap:wrap; gap:6px; }
+        .sp-preset-chip { height:27px; padding:0 10px; border:0; border-radius:6px; background:var(--igs-settings-field); color:var(--igs-settings-ink-2); font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
+        .sp-preset-chip:hover { background:var(--igs-settings-highlight); }
+        .sp-preset-chip.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); font-weight:600; }
+        .sp-dialog-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:2px; }
         .sp-gender-mask { position:absolute; inset:0; z-index:25; background:rgba(0,0,0,.32); display:flex; align-items:center; justify-content:center; padding:18px; }
         .sp-gender-dialog { width:min(280px, 100%); background:var(--igs-settings-shell-bg); color:var(--igs-settings-ink); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:10px; }
         .sp-gender-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
@@ -5646,6 +5852,9 @@
               h('span', { id: 'spVoicePickerTitle', className: 'sp-picker-title' }, '选择音色'),
               h('button', { id: 'spVoicePickerClose', className: 'igs-review-link', type: 'button' }, '关闭'),
             ),
+            h('div', { className: 'sp-picker-search-wrap' },
+              h('input', { id: 'spVoicePickerSearch', className: 'sp-picker-search', type: 'text', placeholder: '按音色名、风格标签或备注搜索…' }),
+            ),
             h('div', { id: 'spVoicePickerList', className: 'sp-picker-list' }),
           ),
         ),
@@ -5656,6 +5865,27 @@
               h('button', { id: 'spGenderClose', className: 'igs-review-link', type: 'button' }, '取消'),
             ),
             h('div', { id: 'spGenderGrid', className: 'sp-gender-grid' }),
+          ),
+        ),
+        h('div', { id: 'spTagMask', className: 'sp-tag-mask', hidden: true },
+          h('div', { className: 'sp-tag-dialog' },
+            h('div', { className: 'sp-gender-head' },
+              h('span', { id: 'spTagTitle', className: 'sp-gender-title' }, '标签与备注'),
+              h('button', { id: 'spTagClose', className: 'igs-review-link', type: 'button' }, '取消'),
+            ),
+            h('div', { id: 'spTagPresetGrid', className: 'sp-preset-grid' }),
+            h('label', { className: 'igs-settings-field' },
+              h('span', null, '自定义标签'),
+              h('input', { id: 'spTagCustomInput', type: 'text', placeholder: '多个标签用空格或逗号分隔' }),
+            ),
+            h('label', { className: 'igs-settings-field' },
+              h('span', null, '备注'),
+              h('input', { id: 'spTagNoteInput', type: 'text', placeholder: '例如：适合冷静职场角色' }),
+            ),
+            h('div', { className: 'sp-dialog-foot' },
+              h('button', { id: 'spTagClear', className: 'igs-review-link', type: 'button' }, '清空'),
+              h('button', { id: 'spTagSave', className: 'igs-settings-action is-active', type: 'button' }, '保存'),
+            ),
           ),
         ),
       ),
@@ -5899,6 +6129,10 @@
       ttsState.pickerTarget = null;
       renderVoicePickerSheet();
     });
+    shadowRoot.getElementById('spVoicePickerSearch').addEventListener('input', (e) => {
+      ttsState.pickerSearch = e.target.value || '';
+      renderVoicePickerList();
+    });
     shadowRoot.getElementById('spVoicePickerMask').addEventListener('click', (e) => {
       if (e.target.id === 'spVoicePickerMask') {
         ttsState.pickerTarget = null;
@@ -5950,18 +6184,60 @@
       const nextG = setVoiceGender(vid, btn.dataset.setGender);
       ttsState.genderDialogVoiceId = '';
       renderGenderDialog();
-      renderDrawer();
+      refreshTtsVoiceListInPlace();
       showToast(`已标为：${formatVoiceGenderLabel(nextG)}`);
     });
 
+    shadowRoot.getElementById('spTagClose').addEventListener('click', () => {
+      ttsState.tagDialogVoiceId = '';
+      renderTagDialog();
+    });
+    shadowRoot.getElementById('spTagMask').addEventListener('click', (e) => {
+      if (e.target.id === 'spTagMask') {
+        ttsState.tagDialogVoiceId = '';
+        renderTagDialog();
+        return;
+      }
+      const chip = e.target.closest('[data-toggle-preset-tag]');
+      if (!chip) return;
+      const tag = chip.dataset.togglePresetTag || '';
+      const prev = ttsState.tagDraft?.presetTags || [];
+      const next = prev.includes(tag) ? prev.filter((x) => x !== tag) : [...prev, tag];
+      ttsState.tagDraft = { ...(ttsState.tagDraft || { customText: '', note: '' }), presetTags: next };
+      renderTagDialogPresets();
+    });
+    shadowRoot.getElementById('spTagClear').addEventListener('click', () => {
+      ttsState.tagDraft = { presetTags: [], customText: '', note: '' };
+      const customEl = shadowRoot.getElementById('spTagCustomInput');
+      const noteEl = shadowRoot.getElementById('spTagNoteInput');
+      if (customEl) customEl.value = '';
+      if (noteEl) noteEl.value = '';
+      renderTagDialogPresets();
+    });
+    shadowRoot.getElementById('spTagSave').addEventListener('click', () => {
+      const vid = ttsState.tagDialogVoiceId;
+      if (!vid) return;
+      const customRaw = String(shadowRoot.getElementById('spTagCustomInput')?.value || '');
+      const customTags = customRaw.split(/[\s,，、/]+/).map((s) => s.trim().slice(0, 20)).filter(Boolean);
+      const mergedTags = Array.from(new Set([...(ttsState.tagDraft?.presetTags || []), ...customTags])).slice(0, 16);
+      const note = String(shadowRoot.getElementById('spTagNoteInput')?.value || '').trim().slice(0, 120);
+      ttsState.tagDialogVoiceId = '';
+      renderTagDialog();
+      const saved = setVoiceNote(vid, { tags: mergedTags, note });
+      if (saved) {
+        refreshTtsVoiceListInPlace();
+        showToast(mergedTags.length || note ? '已保存音色标签' : '已清空音色标签');
+      }
+    });
+
     shadowRoot.querySelectorAll('.igs-settings-nav-item').forEach((b) => {
-      b.addEventListener('click', () => { state.module = b.dataset.mod; ttsState.pickerTarget = null; ttsState.genderDialogVoiceId = ''; renderVoicePickerSheet(); renderGenderDialog(); setNavOpen(false); renderDrawer(); });
+      b.addEventListener('click', () => { state.module = b.dataset.mod; ttsState.pickerTarget = null; ttsState.genderDialogVoiceId = ''; ttsState.tagDialogVoiceId = ''; renderVoicePickerSheet(); renderGenderDialog(); renderTagDialog(); setNavOpen(false); renderDrawer(); });
     });
     shadowRoot.querySelectorAll('#spSubNav .igs-page-tab').forEach((b) => {
       b.addEventListener('click', () => { state.cgTab = b.dataset.tab; renderDrawer(); });
     });
     shadowRoot.querySelectorAll('#spTtsSubNav .igs-page-tab').forEach((b) => {
-      b.addEventListener('click', () => { state.ttsTab = b.dataset.ttsTab; ttsState.pickerTarget = null; ttsState.genderDialogVoiceId = ''; renderVoicePickerSheet(); renderGenderDialog(); renderDrawer(); });
+      b.addEventListener('click', () => { state.ttsTab = b.dataset.ttsTab; ttsState.pickerTarget = null; ttsState.genderDialogVoiceId = ''; ttsState.tagDialogVoiceId = ''; renderVoicePickerSheet(); renderGenderDialog(); renderTagDialog(); renderDrawer(); });
     });
 
     const ttsMiniEl = shadowRoot.getElementById('spTtsMiniHost');
@@ -6383,6 +6659,15 @@
           if (t.id === 'ttsTogglePreviewInput') {
             ttsState.showPreviewInput = !ttsState.showPreviewInput;
             renderDrawer();
+            return;
+          }
+          if (t.dataset.ttsEditTags) {
+            openTagDialogForVoice(t.dataset.ttsEditTags);
+            return;
+          }
+          if (t.dataset.ttsTagFilter !== undefined) {
+            ttsState.voiceTagFilter = t.dataset.ttsTagFilter || '';
+            refreshTtsVoiceListInPlace();
             return;
           }
           if (t.dataset.ttsCycleGender) {
