@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Heartbeat (反重力心跳保活)
 // @namespace    agy-rp-heartbeat-capsule
-// @version      1.0.3
+// @version      1.0.4
 // @description  反重力网页端与手机端心跳保活脚本：按对话独立开关，仅在空闲且无草稿时按设定间隔自动发送极简心跳指令以防 5 分钟缓存过期，支持 2/3/4 分钟档位、单次上限保护、立即心跳与 oat-cream 底部胶囊主题联动。
 // @author       Agy-RP
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
@@ -771,8 +771,13 @@
 
   function queryQrDockStatus() {
     if (!IS_TOP) return;
+    const msg = { type: 'agy-qr-dock-query' };
+    try { PAGE_WIN.postMessage(msg, '*'); } catch {}
+    if (HAS_UNSAFE_WIN) {
+      try { window.postMessage(msg, '*'); } catch {}
+    }
     for (const f of document.querySelectorAll('iframe')) {
-      try { f.contentWindow?.postMessage({ type: 'agy-qr-dock-query' }, '*'); } catch {}
+      try { f.contentWindow?.postMessage(msg, '*'); } catch {}
     }
   }
 
@@ -793,6 +798,7 @@
         : '心跳保活（防 5 分钟缓存过期）';
     }
     if (pillHeartEl) {
+      pillHeartEl.style.display = 'none';
       pillHeartEl.classList.toggle('on', info.conv.enabled);
       pillHeartEl.classList.toggle('beating', info.isBeating);
     }
@@ -1418,6 +1424,7 @@
     pillEl.className = 'hb-pill';
     pillHeartEl = document.createElement('span');
     pillHeartEl.className = 'hb-heart-dot';
+    pillHeartEl.style.display = 'none';
     pillTextEl = document.createElement('span');
     pillTextEl.textContent = '保活';
     pillEl.append(pillHeartEl, pillTextEl);

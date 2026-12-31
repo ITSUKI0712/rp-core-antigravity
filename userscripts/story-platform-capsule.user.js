@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.12
+// @version      0.4.13
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -3648,7 +3648,12 @@
   }
 
   function queryQrDockStatus() {
-    postToChildFrames({ type: 'agy-qr-dock-query' });
+    const msg = { type: 'agy-qr-dock-query' };
+    try { PAGE_WIN.postMessage(msg, '*'); } catch { /* ignore */ }
+    if (HAS_UNSAFE_WIN) {
+      try { window.postMessage(msg, '*'); } catch { /* ignore */ }
+    }
+    postToChildFrames(msg);
   }
 
   function pingBridge() {
@@ -5480,7 +5485,7 @@
         * { box-sizing:border-box; box-shadow:none !important; }
         [hidden] { display:none !important; }
         .sp-fab { position:fixed; right:14px; bottom:calc(56px + env(safe-area-inset-bottom, 0px)); z-index:2; pointer-events:auto; display:inline-flex; align-items:center; gap:5px; border:0; background:var(--igs-settings-raised); color:var(--igs-settings-ink); border-radius:999px; padding:5px 11px; font:inherit; font-size:11.5px; font-weight:500; line-height:1.35; cursor:pointer; touch-action:none; -webkit-tap-highlight-color:transparent; }
-        .sp-fab-dot { width:6px; height:6px; border-radius:50%; background:var(--igs-settings-ink-4); flex-shrink:0; }
+        .sp-fab-dot { display:none; width:6px; height:6px; border-radius:50%; background:var(--igs-settings-ink-4); flex-shrink:0; }
         .sp-fab-dot.is-online { background:var(--igs-settings-accent); }
         .sp-backdrop { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,.36); display:none; pointer-events:none; align-items:flex-end; justify-content:center; }
         .sp-backdrop.open { display:flex !important; pointer-events:auto !important; }
@@ -5801,7 +5806,6 @@
     styleEl.textContent = SHADOW_CSS;
 
     const fabNode = h('button', { id: 'spFab', className: 'sp-fab', type: 'button' },
-      h('span', { id: 'spFabDot', className: 'sp-fab-dot' }),
       h('span', null, '月台'),
     );
     const ttsFabNode = h('button', { id: 'spTtsFab', className: 'sp-tts-fab', type: 'button' },
