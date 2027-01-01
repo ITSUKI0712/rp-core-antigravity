@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.13
+// @version      0.4.14
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -1300,14 +1300,6 @@
       ink: '#232623', ink2: '#353835', ink3: '#788078', ink4: '#969E95',
       accent: '#768D71', onAccent: '#FFFFFF', knob: '#FDFBF6', danger: '#A64632',
     },
-    night: {
-      mode: 'dark',
-      shellBg: '#16181C', panel: '#121418', surface: '#1B1E23', field: '#21252B',
-      highlight: '#2A2F37', raised: '#323842', paper: '#1E2126',
-      line: 'rgba(216, 224, 236, 0.08)', lineStrong: 'rgba(216, 224, 236, 0.22)',
-      ink: '#ECF0F6', ink2: '#D8DEE8', ink3: '#8E97A6', ink4: '#667080',
-      accent: '#88A3B0', onAccent: '#121519', knob: '#ECF0F6', danger: '#D97365',
-    },
     utopia: {
       mode: 'light',
       shellBg: '#FAF9F6', panel: '#F3F5FB', surface: '#F1F4FA', field: '#E7EEF9',
@@ -1316,54 +1308,23 @@
       ink: '#2A3142', ink2: '#3C4354', ink3: '#7F8AA1', ink4: '#9FA9BD',
       accent: '#7FA5DB', onAccent: '#FFFFFF', knob: '#FFFFFF', danger: '#B25B78',
     },
-    paperbook: {
+    strawberry: {
       mode: 'light',
-      shellBg: '#EFE6D5', panel: '#E8DEC8', surface: '#E7DEC9', field: '#DFD4BC',
-      highlight: '#D6C9AE', raised: '#F6EFE0', paper: '#E2D7C0',
-      line: 'rgba(44, 48, 56, 0.12)', lineStrong: 'rgba(39, 82, 146, 0.26)',
-      ink: '#16181A', ink2: '#26282B', ink3: '#686D75', ink4: '#8D929A',
-      accent: '#275292', onAccent: '#FAF5EB', knob: '#FAF5EB', danger: '#9E4234',
+      shellBg: '#FFF7F8', panel: '#F6E9EB', surface: '#F8ECEE', field: '#F4E2E5',
+      highlight: '#ECD5D9', raised: '#FFFBFC', paper: '#F4E2E5',
+      line: 'rgba(217, 154, 163, 0.18)', lineStrong: 'rgba(217, 154, 163, 0.34)',
+      ink: '#46372C', ink2: '#5C4A3D', ink3: '#9B8579', ink4: '#BEA8A2',
+      accent: '#D99AA3', onAccent: '#FFFFFF', knob: '#FFFFFF', danger: '#C97E8B',
     },
-    parchment: {
-      mode: 'light',
-      shellBg: '#F5ECD7', panel: '#ECE2CA', surface: '#EDE4CE', field: '#E4D9BE',
-      highlight: '#DBCEAF', raised: '#FAF5E8', paper: '#E6DBC2',
-      line: 'rgba(168, 66, 50, 0.13)', lineStrong: 'rgba(168, 66, 50, 0.26)',
-      ink: '#1D1F24', ink2: '#2E3035', ink3: '#70747D', ink4: '#969AA3',
-      accent: '#A84232', onAccent: '#FDF9F2', knob: '#FDF9F2', danger: '#A84232',
-    },
-    tavern: {
-      mode: 'dark',
-      shellBg: '#17181C', panel: '#121317', surface: '#1D1E24', field: '#23252C',
-      highlight: '#2C2F38', raised: '#353944', paper: '#212228',
-      line: 'rgba(212, 168, 83, 0.10)', lineStrong: 'rgba(212, 168, 83, 0.24)',
-      ink: '#F6F2E8', ink2: '#E6E2D8', ink3: '#9599A3', ink4: '#6C707A',
-      accent: '#D4A853', onAccent: '#16171B', knob: '#F6F2E8', danger: '#D97365',
-    },
-    raccoon: {
-      mode: 'light',
-      shellBg: '#F7F5FA', panel: '#EFEBF5', surface: '#EFEBF5', field: '#E6E0F0',
-      highlight: '#DCD4EA', raised: '#FFFFFF', paper: '#EBE5F3',
-      line: 'rgba(133, 114, 173, 0.16)', lineStrong: 'rgba(133, 114, 173, 0.30)',
-      ink: '#292533', ink2: '#3B3647', ink3: '#7C758E', ink4: '#9E97B0',
-      accent: '#8572AD', onAccent: '#FFFFFF', knob: '#FFFFFF', danger: '#B85468',
-    },
-    grapefruit: {
-      mode: 'light',
-      shellBg: '#FFFDFB', panel: '#FFF5F1', surface: '#FDF3EF', field: '#FCE8E0',
-      highlight: '#F8DBD0', raised: '#FFFFFF', paper: '#FDEEE8',
-      line: 'rgba(234, 92, 54, 0.14)', lineStrong: 'rgba(234, 92, 54, 0.28)',
-      ink: '#2D211E', ink2: '#43332F', ink3: '#8A736C', ink4: '#AC968F',
-      accent: '#EA5C36', onAccent: '#FFFFFF', knob: '#FFFFFF', danger: '#C73E2A',
-    },
-    velvet: {
-      mode: 'dark',
-      shellBg: '#121015', panel: '#18141C', surface: '#1E1924', field: '#272130',
-      highlight: '#322A3D', raised: '#3C324A', paper: '#231D2B',
-      line: 'rgba(219, 102, 152, 0.14)', lineStrong: 'rgba(219, 102, 152, 0.28)',
-      ink: '#F6EEF3', ink2: '#E4D8DF', ink3: '#9E8E98', ink4: '#766770',
-      accent: '#DB6698', onAccent: '#181017', knob: '#F6EEF3', danger: '#E26B7A',
-    },
+  };
+
+  const DARK_FALLBACK_THEME = {
+    mode: 'dark',
+    shellBg: '#16181C', panel: '#121418', surface: '#1B1E23', field: '#21252B',
+    highlight: '#2A2F37', raised: '#323842', paper: '#1E2126',
+    line: 'rgba(216, 224, 236, 0.08)', lineStrong: 'rgba(216, 224, 236, 0.22)',
+    ink: '#ECF0F6', ink2: '#D8DEE8', ink3: '#8E97A6', ink4: '#667080',
+    accent: '#88A3B0', onAccent: '#121519', knob: '#ECF0F6', danger: '#D97365',
   };
 
   const SKIN_STORAGE_KEY = 'story_platform_skin_pref_v1';
@@ -1371,14 +1332,8 @@
   const SKIN_ITEMS = [
     { id: 'auto', name: '跟随皮肤台', short: '自动' },
     { id: 'sage', name: '燕麦鼠尾草', short: '鼠尾草' },
-    { id: 'paperbook', name: '纸书黄页', short: '纸书' },
     { id: 'utopia', name: '少女乌托邦', short: '乌托邦' },
-    { id: 'parchment', name: '羊皮手记', short: '羊皮' },
-    { id: 'night', name: '雾夜冷灰', short: '雾夜' },
-    { id: 'tavern', name: '烛火酒馆', short: '烛火' },
-    { id: 'raccoon', name: '小浣熊', short: '小浣熊' },
-    { id: 'grapefruit', name: '西柚气泡', short: '西柚' },
-    { id: 'velvet', name: '黑丝绒', short: '黑丝绒' },
+    { id: 'strawberry', name: '草莓奶龙', short: '草莓' },
   ];
   const SKIN_NAME_MAP = Object.fromEntries(SKIN_ITEMS.map((x) => [x.id, x.name]));
 
@@ -1388,7 +1343,7 @@
 
   function deriveTokensFromCreamTheme(t, id = '') {
     const isDark = t?.mode === 'dark' || t?.isDark === true;
-    const base = (id && CREAM_THEMES[id]) || (isDark ? CREAM_THEMES.night : CREAM_THEMES.sage);
+    const base = (id && CREAM_THEMES[id]) || (isDark ? DARK_FALLBACK_THEME : CREAM_THEMES.sage);
     const shellBg = (isSolidCssColor(t.canvas) && t.canvas) || (isSolidCssColor(t.bgPage) && t.bgPage) || (isSolidCssColor(t.bg) && t.bg) || base.shellBg;
     const panel = (isSolidCssColor(t.sidebar) && t.sidebar) || (isSolidCssColor(t.bgSoft) && t.bgSoft) || (isSolidCssColor(t.panelBg) && t.panelBg) || base.panel || shellBg;
     const surface = (isSolidCssColor(t.surface) && t.surface) || (isSolidCssColor(t.preBg) && t.preBg) || (isSolidCssColor(t.sidebar) && t.sidebar) || base.surface;
@@ -3824,7 +3779,7 @@
     const liveAccent = state.liveThemeMeta?.accent || CREAM_THEMES[liveId]?.accent || CREAM_THEMES.sage.accent;
     const liveShort = state.liveThemeMeta?.name
       ? String(state.liveThemeMeta.name).slice(0, 4)
-      : (SKIN_ITEMS.find((x) => x.id === liveId) || SKIN_ITEMS[1]).short;
+      : (SKIN_ITEMS.find((x) => x.id === liveId)?.short || '实时');
     const shownAccent = pref !== 'auto' && CREAM_THEMES[pref] ? CREAM_THEMES[pref].accent : liveAccent;
     if (btnDot) btnDot.style.background = shownAccent;
     if (!menu) return;
