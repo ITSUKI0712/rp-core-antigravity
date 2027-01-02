@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.15
+// @version      0.4.16
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -389,53 +389,94 @@
   }
 
   const SP_DOCK_SHIMMER_STYLE_ID = 'sp-tts-dock-shimmer-style';
-  const SP_DOCK_SHIMMER_CSS = `
-    .sp-tts-dock-sage-shimmer {
-      background-color:#eff3ec !important;
-      background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%) !important;
-      background-size:260% 100% !important;
-      color:#213021 !important;
-      font-weight:600 !important;
-      border:0 !important;
-      animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite !important;
-    }
-    .sp-tts-dock-sage-shimmer.is-dark {
-      background-color:#28332a !important;
-      background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%) !important;
-      color:#F4F8F2 !important;
-      animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite !important;
-    }
-    @keyframes spTtsSageFlow {
-      0% { background-position:220% 50%; }
-      100% { background-position:-40% 50%; }
-    }
-    @keyframes spTtsSageGlow {
-      0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
-      50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
-    }
-    @keyframes spTtsSageGlowDark {
-      0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
-      50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
-    }
-  `;
 
-  function ensureDockShimmerStyleInRoot(root) {
+  function parseSpColor(str, fallback = [118, 141, 113]) {
+    const s = String(str || '').trim();
+    const m6 = /^#([0-9a-f]{6})$/i.exec(s);
+    if (m6) {
+      const n = parseInt(m6[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    const m3 = /^#([0-9a-f]{3})$/i.exec(s);
+    if (m3) {
+      return [parseInt(m3[1][0] + m3[1][0], 16), parseInt(m3[1][1] + m3[1][1], 16), parseInt(m3[1][2] + m3[1][2], 16)];
+    }
+    const mr = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i.exec(s);
+    if (mr) return [Math.round(Number(mr[1])), Math.round(Number(mr[2])), Math.round(Number(mr[3]))];
+    return fallback;
+  }
+
+  function mixSpColor(a, b, ratio, fallbackA, fallbackB) {
+    const [r1, g1, b1] = parseSpColor(a, fallbackA || [253, 251, 246]);
+    const [r2, g2, b2] = parseSpColor(b, fallbackB || [118, 141, 113]);
+    const k = Math.max(0, Math.min(1, ratio));
+    return `rgb(${Math.round(r1 + (r2 - r1) * k)}, ${Math.round(g1 + (g2 - g1) * k)}, ${Math.round(b1 + (b2 - b1) * k)})`;
+  }
+
+  function spRgba(colorStr, alpha, fallback) {
+    const [r, g, b] = parseSpColor(colorStr, fallback || [118, 141, 113]);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function buildSpShimmerPalette({ tone = '', base = '', fg = '', isDark = false } = {}) {
+    const dark = Boolean(isDark);
+    const toneColor = String(tone || '').trim() || (dark ? '#88A3B0' : '#768D71');
+    const baseColor = String(base || '').trim() || (dark ? '#1E2126' : '#FDFBF6');
+    const fgColor = String(fg || '').trim() || (dark ? '#ECF0F6' : '#2E2823');
+    const bgColor = dark
+      ? mixSpColor(baseColor, toneColor, 0.14, [30, 33, 38], [136, 163, 176])
+      : mixSpColor(baseColor, toneColor, 0.08, [253, 251, 246], [118, 141, 113]);
+    const bgImg = dark
+      ? `linear-gradient(110deg, ${mixSpColor(baseColor, toneColor, 0.14)} 0%, ${mixSpColor(baseColor, toneColor, 0.28)} 26%, ${mixSpColor(baseColor, toneColor, 0.46)} 46%, ${mixSpColor(toneColor, '#ffffff', 0.30)} 52%, ${mixSpColor(baseColor, toneColor, 0.46)} 58%, ${mixSpColor(baseColor, toneColor, 0.28)} 76%, ${mixSpColor(baseColor, toneColor, 0.14)} 100%)`
+      : `linear-gradient(110deg, ${mixSpColor(baseColor, toneColor, 0.07)} 0%, ${mixSpColor(baseColor, toneColor, 0.19)} 26%, ${mixSpColor(baseColor, toneColor, 0.33)} 46%, ${mixSpColor(baseColor, '#ffffff', 0.76)} 52%, ${mixSpColor(baseColor, toneColor, 0.33)} 58%, ${mixSpColor(baseColor, toneColor, 0.19)} 76%, ${mixSpColor(baseColor, toneColor, 0.07)} 100%)`;
+    const glowA = `0 2px 10px ${spRgba(toneColor, dark ? 0.30 : 0.22)}, 0 0 0 0 ${spRgba(toneColor, 0.16)}`;
+    const glowB = `0 4px 16px ${spRgba(toneColor, dark ? 0.48 : 0.38)}, 0 0 10px 1px ${spRgba(toneColor, dark ? 0.26 : 0.22)}`;
+    const sig = `${dark ? 'd' : 'l'}|${toneColor}|${baseColor}|${fgColor}`;
+    return { bgColor, bgImg, fgColor, glowA, glowB, sig };
+  }
+
+  function ensureDockShimmerStyleInRoot(root, palette) {
     if (!root) return;
     try {
-      const existing = root.getElementById ? root.getElementById(SP_DOCK_SHIMMER_STYLE_ID) : root.querySelector?.(`#${SP_DOCK_SHIMMER_STYLE_ID}`);
-      if (existing) return;
-      const st = document.createElement('style');
-      st.id = SP_DOCK_SHIMMER_STYLE_ID;
-      st.textContent = SP_DOCK_SHIMMER_CSS;
-      if (root === document) (document.head || document.documentElement).appendChild(st);
-      else root.appendChild(st);
+      const p = palette || buildSpShimmerPalette();
+      let st = root.getElementById ? root.getElementById(SP_DOCK_SHIMMER_STYLE_ID) : root.querySelector?.(`#${SP_DOCK_SHIMMER_STYLE_ID}`);
+      if (!st) {
+        st = document.createElement('style');
+        st.id = SP_DOCK_SHIMMER_STYLE_ID;
+        if (root === document) (document.head || document.documentElement).appendChild(st);
+        else root.appendChild(st);
+      }
+      if (st.dataset.toneSig === p.sig) return;
+      st.dataset.toneSig = p.sig;
+      st.textContent = `
+        @keyframes spTtsThemeFlow {
+          0% { background-position:220% 50%; }
+          100% { background-position:-40% 50%; }
+        }
+        @keyframes spTtsThemeGlow {
+          0%, 100% { box-shadow:${p.glowA}; }
+          50% { box-shadow:${p.glowB}; }
+        }
+      `;
     } catch { /* ignore */ }
   }
 
-  function syncQrDockTtsPillInDoc(doc, { shouldShow = true, shimmer = false, isDark = false, dockLabel = '' } = {}) {
+  function syncQrDockTtsPillInDoc(doc, { shouldShow = true, shimmer = false, isDark = false, dockLabel = '', tone = '', base = '', fg = '' } = {}) {
     try {
       const rootDoc = doc || document;
-      ensureDockShimmerStyleInRoot(rootDoc);
+      let resolvedTone = String(tone || '').trim();
+      let resolvedBase = String(base || '').trim();
+      let resolvedFg = String(fg || '').trim();
+      if (!resolvedTone || !resolvedBase || !resolvedFg) {
+        try {
+          const cs = getComputedStyle(rootDoc.documentElement);
+          if (!resolvedTone) resolvedTone = cs.getPropertyValue('--sp-tts-accent').trim() || cs.getPropertyValue('--cream-accent').trim();
+          if (!resolvedBase) resolvedBase = cs.getPropertyValue('--cream-popover').trim();
+          if (!resolvedFg) resolvedFg = cs.getPropertyValue('--cream-strong').trim() || cs.getPropertyValue('--cream-text').trim();
+        } catch { /* ignore */ }
+      }
+      const palette = buildSpShimmerPalette({ tone: resolvedTone, base: resolvedBase, fg: resolvedFg, isDark });
+      ensureDockShimmerStyleInRoot(rootDoc, palette);
       const containers = [];
       const pushUnique = (n) => { if (n && !containers.includes(n)) containers.push(n); };
       pushUnique(rootDoc.getElementById?.('agy-cream-qr-dock'));
@@ -446,37 +487,28 @@
       const applyBtn = (btn) => {
         if (shouldShow) btn.style.setProperty('display', 'inline-flex', 'important');
         else btn.style.setProperty('display', 'none', 'important');
-        btn.classList.toggle('sp-tts-dock-sage-shimmer', Boolean(shimmer));
+        btn.classList.toggle('sp-tts-dock-theme-shimmer', Boolean(shimmer));
         btn.classList.toggle('is-dark', Boolean(isDark));
         if (shimmer) {
-          const modeKey = isDark ? 'dark' : 'light';
-          if (btn.dataset.spSageApplied === modeKey) return;
+          if (btn.dataset.spThemeApplied === palette.sig) return;
           if (btn.dataset.spOrigCss === undefined) {
             btn.dataset.spOrigCss = btn.getAttribute('style') || '';
           }
-          btn.dataset.spSageApplied = modeKey;
-          const bgColor = isDark ? '#28332a' : '#eff3ec';
-          const bgImg = isDark
-            ? 'linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%)'
-            : 'linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%)';
-          const fgColor = isDark ? '#F4F8F2' : '#213021';
-          const anim = isDark
-            ? 'spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite'
-            : 'spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite';
-          btn.style.setProperty('background-color', bgColor, 'important');
-          btn.style.setProperty('background-image', bgImg, 'important');
+          btn.dataset.spThemeApplied = palette.sig;
+          btn.style.setProperty('background-color', palette.bgColor, 'important');
+          btn.style.setProperty('background-image', palette.bgImg, 'important');
           btn.style.setProperty('background-size', '260% 100%', 'important');
-          btn.style.setProperty('color', fgColor, 'important');
+          btn.style.setProperty('color', palette.fgColor, 'important');
           btn.style.setProperty('font-weight', '600', 'important');
-          btn.style.setProperty('animation', anim, 'important');
+          btn.style.setProperty('animation', 'spTtsThemeFlow 2.7s linear infinite, spTtsThemeGlow 2.7s ease-in-out infinite', 'important');
           btn.querySelectorAll?.('span').forEach((sp) => {
             if (sp.dataset.spOrigCss === undefined) sp.dataset.spOrigCss = sp.getAttribute('style') || '';
-            sp.style.setProperty('color', fgColor, 'important');
+            sp.style.setProperty('color', palette.fgColor, 'important');
           });
         } else if (btn.dataset.spOrigCss !== undefined) {
           btn.setAttribute('style', btn.dataset.spOrigCss);
           delete btn.dataset.spOrigCss;
-          delete btn.dataset.spSageApplied;
+          delete btn.dataset.spThemeApplied;
           if (!shouldShow) btn.style.setProperty('display', 'none', 'important');
           btn.querySelectorAll?.('span').forEach((sp) => {
             if (sp.dataset.spOrigCss !== undefined) {
@@ -489,7 +521,7 @@
       for (const box of containers) {
         const searchRoots = [box];
         if (box.shadowRoot) {
-          ensureDockShimmerStyleInRoot(box.shadowRoot);
+          ensureDockShimmerStyleInRoot(box.shadowRoot, palette);
           searchRoots.push(box.shadowRoot);
         }
         for (const r of searchRoots) {
@@ -528,6 +560,9 @@
       total: 0,
       capsuleShimmer: false,
       capsuleDark: false,
+      shimmerTone: '',
+      shimmerBase: '',
+      shimmerFg: '',
       dockLabel: '',
     };
     const subFloorIdMap = new WeakMap();
@@ -812,33 +847,6 @@
         .sp-tts-floor-btn:hover { background:var(--sp-tts-highlight, #E1DAC7); }
         .sp-tts-floor-btn.is-active { background:var(--sp-tts-accent, #768D71); color:var(--sp-tts-on-accent, #FFFFFF); }
         .sp-tts-floor-stop { display:inline-flex; align-items:center; justify-content:center; height:26px; padding:0 9px; border:0; border-radius:999px; background:var(--sp-tts-field, #E9E3D3); color:var(--sp-tts-ink-3, #788078); font:inherit; font-size:11.5px; cursor:pointer; }
-        .sp-tts-dock-sage-shimmer {
-          background-color:#eff3ec !important;
-          background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%) !important;
-          background-size:260% 100% !important;
-          color:#213021 !important;
-          font-weight:600 !important;
-          border:0 !important;
-          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite !important;
-        }
-        .sp-tts-dock-sage-shimmer.is-dark {
-          background-color:#28332a !important;
-          background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%) !important;
-          color:#F4F8F2 !important;
-          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite !important;
-        }
-        @keyframes spTtsSageFlow {
-          0% { background-position:220% 50%; }
-          100% { background-position:-40% 50%; }
-        }
-        @keyframes spTtsSageGlow {
-          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
-          50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
-        }
-        @keyframes spTtsSageGlowDark {
-          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
-          50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
-        }
       `;
       (document.head || document.documentElement).appendChild(st);
     }
@@ -897,6 +905,9 @@
         shimmer: Boolean(subState.capsuleShimmer),
         isDark: Boolean(subState.capsuleDark),
         dockLabel: String(subState.dockLabel || ''),
+        tone: String(subState.shimmerTone || ''),
+        base: String(subState.shimmerBase || ''),
+        fg: String(subState.shimmerFg || ''),
       });
     }
 
@@ -1052,7 +1063,7 @@
       const d = event?.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'sp-tts-sub-sync') {
-        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}|${d.capsuleShimmer}|${d.capsuleDark}|${d.dockLabel}`;
+        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}|${d.capsuleShimmer}|${d.capsuleDark}|${d.shimmerTone || ''}|${d.shimmerBase || ''}|${d.shimmerFg || ''}|${d.dockLabel}`;
         if (sig === lastSubMsgSig && !d.themeVars) return;
         lastSubMsgSig = sig;
         if (typeof d.showFloorButton === 'boolean') subShowFloorButton = d.showFloorButton;
@@ -1076,6 +1087,9 @@
         subState.readyTarget = Number(d.readyTarget || 0);
         subState.capsuleShimmer = Boolean(d.capsuleShimmer);
         subState.capsuleDark = Boolean(d.capsuleDark);
+        subState.shimmerTone = String(d.shimmerTone || '');
+        subState.shimmerBase = String(d.shimmerBase || '');
+        subState.shimmerFg = String(d.shimmerFg || '');
         subState.dockLabel = String(d.dockLabel || '');
         syncSubFloorBars();
         if (subState.capsuleShimmer) {
@@ -1362,6 +1376,8 @@
       ink3: t.textSub || t.muted || t.fgSecondary || base.ink3,
       ink4: t.textMuted || t.muted || t.fgMuted || base.ink4,
       accent: t.accent || base.accent,
+      tone: (isSolidCssColor(t.dot) && t.dot) || t.accent || base.accent,
+      popover: (isSolidCssColor(t.popover) && t.popover) || raised,
       onAccent: t.accentText || t.accentFg || base.onAccent || (isDark ? '#121519' : '#FFFFFF'),
       knob: base.knob || (isDark ? '#ECF0F6' : '#FFFFFF'),
       danger: t.danger || base.danger,
@@ -3128,6 +3144,9 @@
       readyTarget: ttsState.readyTarget || 0,
       capsuleShimmer: isTtsCapsuleShimmerActive(),
       capsuleDark: state.tokens?.mode === 'dark',
+      shimmerTone: tk.tone || tk.accent || '',
+      shimmerBase: tk.popover || tk.raised || '',
+      shimmerFg: tk.ink || tk.ink2 || '',
       dockLabel: buildTtsDockLabel(),
     };
     if (ttsSubframeWin) {
@@ -3246,33 +3265,6 @@
         .sp-tts-floor-btn:hover { background:var(--sp-tts-highlight, #E1DAC7); }
         .sp-tts-floor-btn.is-active { background:var(--sp-tts-accent, #768D71); color:var(--sp-tts-on-accent, #FFFFFF); }
         .sp-tts-floor-stop { display:inline-flex; align-items:center; justify-content:center; height:26px; padding:0 9px; border:0; border-radius:999px; background:var(--sp-tts-field, #E9E3D3); color:var(--sp-tts-ink-3, #788078); font:inherit; font-size:11.5px; cursor:pointer; }
-        .sp-tts-dock-sage-shimmer {
-          background-color:#eff3ec !important;
-          background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%) !important;
-          background-size:260% 100% !important;
-          color:#213021 !important;
-          font-weight:600 !important;
-          border:0 !important;
-          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlow 2.2s ease-in-out infinite !important;
-        }
-        .sp-tts-dock-sage-shimmer.is-dark {
-          background-color:#28332a !important;
-          background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%) !important;
-          color:#F4F8F2 !important;
-          animation:spTtsSageFlow 2.2s linear infinite, spTtsSageGlowDark 2.2s ease-in-out infinite !important;
-        }
-        @keyframes spTtsSageFlow {
-          0% { background-position:220% 50%; }
-          100% { background-position:-40% 50%; }
-        }
-        @keyframes spTtsSageGlow {
-          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
-          50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
-        }
-        @keyframes spTtsSageGlowDark {
-          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
-          50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
-        }
       `;
       (document.head || document.documentElement).appendChild(st);
     }
@@ -3592,11 +3584,15 @@
       });
     }
     const syncTopDockShimmer = () => {
+      const tk = state.tokens || CREAM_THEMES.sage;
       syncQrDockTtsPillInDoc(document, {
         shouldShow: ttsState.config.showFloorButton !== false || Boolean(ttsState.config.autoPlay) || ttsActive,
         shimmer: isTtsCapsuleShimmerActive(),
-        isDark: state.tokens?.mode === 'dark',
+        isDark: tk.mode === 'dark',
         dockLabel: buildTtsDockLabel(),
+        tone: tk.tone || tk.accent || '',
+        base: tk.popover || tk.raised || '',
+        fg: tk.ink || tk.ink2 || '',
       });
     };
     syncTopDockShimmer();
@@ -3756,6 +3752,17 @@
       '--igs-settings-knob': tk.knob,
       '--igs-settings-danger': tk.danger,
     };
+    const shimmerPal = buildSpShimmerPalette({
+      tone: tk.tone || tk.accent || '',
+      base: tk.popover || tk.raised || '',
+      fg: tk.ink || tk.ink2 || '',
+      isDark: tk.mode === 'dark',
+    });
+    map['--sp-fab-shimmer-bg'] = shimmerPal.bgColor;
+    map['--sp-fab-shimmer-grad'] = shimmerPal.bgImg;
+    map['--sp-fab-shimmer-fg'] = shimmerPal.fgColor;
+    map['--sp-fab-glow-a'] = shimmerPal.glowA;
+    map['--sp-fab-glow-b'] = shimmerPal.glowB;
     for (const [k, v] of Object.entries(map)) if (v) host.style.setProperty(k, v);
     const rootStyle = document.documentElement?.style;
     if (rootStyle) {
@@ -3767,6 +3774,17 @@
       if (tk.onAccent) rootStyle.setProperty('--sp-tts-on-accent', tk.onAccent);
     }
     broadcastTtsStateToSubframes();
+    if (isTtsCapsuleShimmerActive()) {
+      syncQrDockTtsPillInDoc(document, {
+        shouldShow: true,
+        shimmer: true,
+        isDark: tk.mode === 'dark',
+        dockLabel: buildTtsDockLabel(),
+        tone: tk.tone || tk.accent || '',
+        base: tk.popover || tk.raised || '',
+        fg: tk.ink || tk.ink2 || '',
+      });
+    }
   }
 
   function requestCreamTheme() {
@@ -5734,30 +5752,20 @@
         .sp-tts-mini-host { position:fixed; left:50%; transform:translateX(-50%); bottom:calc(154px + env(safe-area-inset-bottom, 0px)); width:min(520px, calc(100vw - 20px)); z-index:4; pointer-events:auto; display:flex; flex-direction:column; gap:6px; }
         .sp-tts-fab { position:fixed; right:76px; bottom:calc(56px + env(safe-area-inset-bottom, 0px)); z-index:2; pointer-events:auto; display:inline-flex; align-items:center; justify-content:center; border:0; background:var(--igs-settings-raised); color:var(--igs-settings-ink); border-radius:999px; padding:5px 12px; font:inherit; font-size:11.5px; font-weight:500; line-height:1.35; cursor:pointer; -webkit-tap-highlight-color:transparent; }
         .sp-tts-fab.is-sage-shimmer {
-          background-color:#eff3ec;
-          background-image:linear-gradient(110deg, #eff3ec 0%, #dce7d8 24%, #bfd3b9 44%, #edf4ea 52%, #bfd3b9 60%, #dce7d8 78%, #eff3ec 100%);
+          background-color:var(--sp-fab-shimmer-bg, var(--igs-settings-raised));
+          background-image:var(--sp-fab-shimmer-grad);
           background-size:260% 100%;
-          color:#213021;
+          color:var(--sp-fab-shimmer-fg, var(--igs-settings-ink));
           font-weight:600;
-          animation:spFabSageFlow 2.2s linear infinite, spFabSageGlow 2.2s ease-in-out infinite;
+          animation:spFabThemeFlow 2.7s linear infinite, spFabThemeGlow 2.7s ease-in-out infinite;
         }
-        .sp-tts-fab.is-sage-shimmer.is-dark {
-          background-color:#28332a;
-          background-image:linear-gradient(110deg, #28332a 0%, #3a4d3d 24%, #5e7a5a 44%, #82a07d 52%, #5e7a5a 60%, #3a4d3d 78%, #28332a 100%);
-          color:#F4F8F2;
-          animation:spFabSageFlow 2.2s linear infinite, spFabSageGlowDark 2.2s ease-in-out infinite;
-        }
-        @keyframes spFabSageFlow {
+        @keyframes spFabThemeFlow {
           0% { background-position:220% 50%; }
           100% { background-position:-40% 50%; }
         }
-        @keyframes spFabSageGlow {
-          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(118, 141, 113, 0.18); }
-          50% { box-shadow:0 6px 20px rgba(118, 141, 113, 0.46), 0 0 12px 2px rgba(154, 179, 148, 0.30); }
-        }
-        @keyframes spFabSageGlowDark {
-          0%, 100% { box-shadow:0 4px 14px rgba(118, 141, 113, 0.28), 0 0 0 0 rgba(136, 165, 130, 0.16); }
-          50% { box-shadow:0 6px 20px rgba(136, 165, 130, 0.46), 0 0 12px 2px rgba(154, 184, 148, 0.28); }
+        @keyframes spFabThemeGlow {
+          0%, 100% { box-shadow:var(--sp-fab-glow-a, 0 2px 10px rgba(118, 141, 113, 0.24)); }
+          50% { box-shadow:var(--sp-fab-glow-b, 0 4px 16px rgba(118, 141, 113, 0.42)); }
         }
         .sp-tts-mini { display:flex; flex-direction:column; gap:7px; padding:9px 11px; border:0; border-radius:10px; background:var(--igs-settings-raised); color:var(--igs-settings-ink); }
         .sp-tts-mini-info { min-width:0; display:flex; flex-direction:column; gap:3px; cursor:pointer; }
