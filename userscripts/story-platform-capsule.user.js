@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.16
+// @version      0.5.0
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -30,11 +30,13 @@
   // =========================================================================
   // 说话人标记共享解析与可视化隐藏（顶层与聊天子帧共用，可逆且不丢说话人）
   // =========================================================================
-  const SP_TAG_DETECT_RE = /\[(?:igs-(?:char|thought):|[^\]\[\r\n]{1,28}\][ \t]*[“「『])/i;
+  const SP_TAG_DETECT_RE = /\[(?:igs-(?:char|thought):|[^\]\[\r\n]{1,28}\][ \t]*[“「『])|[\[［【]\s*(?:音效|配乐|环境|声场)\s*[:：]/i;
   const SP_IGS_TAG_RE = /\[igs-(char|thought):([^\[\]\r\n]+)\]/gi;
   const SP_IGS_STREAM_TAIL_RE = /\[igs-(char|thought):[^\]|\r\n]+(?:\|[^\]|\r\n]*)?\|([^\[\]\r\n]*)$/i;
   const SP_PREFIX_HIDE_RE = /\[([^\[\]\r\n]{1,28})\][ \t]*(?=[“「『])/g;
   const SP_TRAIL_PREFIX_RE = /\[([^\[\]\r\n]{1,28})\][ \t]*$/;
+  const SP_SOUND_TAG_RE = /[\[［【]\s*(?:音效|配乐|环境|声场)\s*[:：][^\]］】\r\n]{1,40}[\]］】]/g;
+  const SP_SOUND_STREAM_TAIL_RE = /[\[［【]\s*(?:音效|配乐|环境|声场)\s*[:：][^\]］】\r\n]{0,40}$/;
   const SP_NODE_SKIP_SEL = '[data-sp-tts-bar], [data-ag-rewrite-ignore], pre, code, details, button, svg, style, script, iframe, nav, aside, textarea, input';
 
   function isLikelySpeakerBracket(inner) {
@@ -74,9 +76,17 @@
     return out;
   }
 
+  function stripSoundMarkupForDisplay(raw) {
+    let out = String(raw ?? '');
+    if (!out || (!out.includes('[') && !out.includes('［') && !out.includes('【'))) return out;
+    out = out.replace(SP_SOUND_TAG_RE, '');
+    out = out.replace(SP_SOUND_STREAM_TAIL_RE, '');
+    return out;
+  }
+
   let spMutatingTags = false;
 
-  function processFloorSpeakerTags(floorEl, hideTags, rawTextMap) {
+  function processFloorSpeakerTags(floorEl, hideTags, rawTextMap, hideSoundTags = true) {
     if (!floorEl || !floorEl.isConnected) return;
     const walker = document.createTreeWalker(floorEl, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
@@ -127,14 +137,30 @@
 
         let nextText = rec.raw;
         if (hideTags) {
-          nextText = stripSpeakerMarkupForDisplay(rec.raw);
+          nextText = stripSpeakerMarkupForDisplay(nextText);
           if (crossSplitMatch && nextText.endsWith(crossSplitMatch)) {
             nextText = nextText.slice(0, nextText.length - crossSplitMatch.length);
           }
         }
+        if (hideSoundTags) {
+          nextText = stripSoundMarkupForDisplay(nextText);
+        }
         if (tn.nodeValue !== nextText) {
           rec.rendered = nextText;
           tn.nodeValue = nextText;
+        }
+        // 纯声音标记独立成段被隐藏成空段落时，顺手收起空白占位，取消隐藏时原样恢复
+        const pEl = tn.parentElement;
+        if (pEl && pEl.tagName === 'P' && pEl.childNodes.length === 1) {
+          const hadSound = SP_SOUND_TAG_RE.test(rec.raw);
+          SP_SOUND_TAG_RE.lastIndex = 0;
+          if (hideSoundTags && hadSound && !nextText.trim()) {
+            pEl.style.display = 'none';
+            pEl.dataset.spSoundHidden = '1';
+          } else if (pEl.dataset.spSoundHidden === '1') {
+            pEl.style.display = '';
+            delete pEl.dataset.spSoundHidden;
+          }
         }
       }
     } finally {
@@ -551,6 +577,7 @@
     const SUB_CONFIG_KEY = 'story_platform_tts_config_v1';
     let subShowFloorButton = true;
     let subHideTags = true;
+    let subHideSoundTags = true;
     let subAutoPlay = false;
 
     const subState = {
@@ -594,6 +621,7 @@
         if (typeof parsed.showFloorButton === 'boolean') subShowFloorButton = parsed.showFloorButton;
         else if (typeof parsed.enabled === 'boolean') subShowFloorButton = parsed.enabled;
         if (typeof parsed.hideSpeakerTags === 'boolean') subHideTags = parsed.hideSpeakerTags;
+        if (typeof parsed.hideSoundTags === 'boolean') subHideSoundTags = parsed.hideSoundTags;
         if (typeof parsed.autoPlay === 'boolean') {
           const prevAuto = subAutoPlay;
           subAutoPlay = parsed.autoPlay;
@@ -963,7 +991,7 @@
       syncSubQrDockTtsPill();
       const floors = findSubAiFloors();
       for (const el of floors) {
-        processFloorSpeakerTags(el, subHideTags, subRawTextMap);
+        processFloorSpeakerTags(el, subHideTags, subRawTextMap, subHideSoundTags);
       }
       trackSubFloorsForAutoPlay(floors);
       // 无论是否显示朗读按钮，都先向顶层报到，确保顶层始终握有子帧引用并能实时下发隐藏标记开关
@@ -1063,12 +1091,13 @@
       const d = event?.data;
       if (!d || typeof d !== 'object') return;
       if (d.type === 'sp-tts-sub-sync') {
-        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}|${d.capsuleShimmer}|${d.capsuleDark}|${d.shimmerTone || ''}|${d.shimmerBase || ''}|${d.shimmerFg || ''}|${d.dockLabel}`;
+        const sig = `${d.showFloorButton}|${d.hideSpeakerTags}|${d.hideSoundTags}|${d.autoPlay}|${d.activeFloorKey}|${d.status}|${d.currentIndex}|${d.total}|${d.readyCount}|${d.readyTarget}|${d.capsuleShimmer}|${d.capsuleDark}|${d.shimmerTone || ''}|${d.shimmerBase || ''}|${d.shimmerFg || ''}|${d.dockLabel}`;
         if (sig === lastSubMsgSig && !d.themeVars) return;
         lastSubMsgSig = sig;
         if (typeof d.showFloorButton === 'boolean') subShowFloorButton = d.showFloorButton;
         else if (typeof d.enabled === 'boolean') subShowFloorButton = d.enabled;
         if (typeof d.hideSpeakerTags === 'boolean') subHideTags = d.hideSpeakerTags;
+        if (typeof d.hideSoundTags === 'boolean') subHideSoundTags = d.hideSoundTags;
         if (typeof d.autoPlay === 'boolean') {
           const prevAuto = subAutoPlay;
           subAutoPlay = d.autoPlay;
@@ -1442,6 +1471,21 @@
     characterVoices: {},
     lexicon: '',
     cacheMax: 300,
+    soundCueEnabled: false,
+    defaultNewSaveSoundCueEnabled: false,
+    soundCueEnabledBySave: {},
+    hideSoundTags: true,
+    sfxEnabled: true,
+    sfxVolume: 0.8,
+    ambientEnabled: true,
+    ambientVolume: 0.4,
+    bgmEnabled: true,
+    bgmVolume: 0.45,
+    bgmAfterTurn: 'fade',
+    bgmPack: 'modern',
+    bgmPackBySave: {},
+    bgmSupplementPacks: [],
+    voiceFilterEnabled: true,
   });
 
   function readStorageJson(key, fallback) {
@@ -1502,6 +1546,31 @@
     const showFloorButton = typeof src.showFloorButton === 'boolean' ? src.showFloorButton : true;
     const readMode = src.readMode === 'full' ? 'full' : 'dialogue';
     const bufferMode = ['stream', 'buffer', 'full'].includes(src.bufferMode) ? src.bufferMode : 'buffer';
+    const clamp01 = (v, fb) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, Number(n.toFixed(2)))) : fb;
+    };
+    const validPacks = new Set(['modern', 'ancient', 'magic', 'japanese', 'all']);
+    const validSinglePacks = new Set(['modern', 'ancient', 'magic', 'japanese']);
+    const soundCueEnabledBySave = {};
+    if (src.soundCueEnabledBySave && typeof src.soundCueEnabledBySave === 'object') {
+      for (const [k, v] of Object.entries(src.soundCueEnabledBySave)) {
+        const ck = String(k || '').trim();
+        if (ck && typeof v === 'boolean') soundCueEnabledBySave[ck] = v;
+      }
+    }
+    const bgmPackBySave = {};
+    if (src.bgmPackBySave && typeof src.bgmPackBySave === 'object') {
+      for (const [k, v] of Object.entries(src.bgmPackBySave)) {
+        const ck = String(k || '').trim();
+        const pv = String(v || '').trim();
+        if (ck && validPacks.has(pv)) bgmPackBySave[ck] = pv;
+      }
+    }
+    const bgmSupplementPacks = Array.isArray(src.bgmSupplementPacks)
+      ? Array.from(new Set(src.bgmSupplementPacks.map((x) => String(x || '').trim()).filter((x) => validSinglePacks.has(x))))
+      : [];
+    const bgmPack = validPacks.has(String(src.bgmPack || '').trim()) ? String(src.bgmPack).trim() : 'modern';
     return {
       showFloorButton,
       markupEnabled,
@@ -1531,6 +1600,21 @@
       characterVoices: charVoices,
       lexicon: String(src.lexicon || ''),
       cacheMax: Number.isFinite(cacheMax) ? Math.max(20, Math.min(1000, Math.round(cacheMax))) : 300,
+      soundCueEnabled: src.soundCueEnabled === true,
+      defaultNewSaveSoundCueEnabled: src.defaultNewSaveSoundCueEnabled === true,
+      soundCueEnabledBySave,
+      hideSoundTags: src.hideSoundTags !== false,
+      sfxEnabled: src.sfxEnabled !== false,
+      sfxVolume: clamp01(src.sfxVolume, 0.8),
+      ambientEnabled: src.ambientEnabled !== false,
+      ambientVolume: clamp01(src.ambientVolume, 0.4),
+      bgmEnabled: src.bgmEnabled !== false,
+      bgmVolume: clamp01(src.bgmVolume, 0.45),
+      bgmAfterTurn: src.bgmAfterTurn === 'keep' ? 'keep' : 'fade',
+      bgmPack,
+      bgmPackBySave,
+      bgmSupplementPacks,
+      voiceFilterEnabled: src.voiceFilterEnabled !== false,
     };
   }
 
@@ -1627,15 +1711,27 @@
     if (ttsAudioEl) {
       try { ttsAudioEl.playbackRate = ttsState.config.speed; } catch { /* ignore */ }
     }
+    if (typeof syncAudioEngineWithConfig === 'function') {
+      try { syncAudioEngineWithConfig(); } catch { /* ignore */ }
+    }
+    if (state.bridgeWin && !audioState.catalogLoaded && !audioState.catalogLoading) {
+      refreshAudioCatalog({ silent: true });
+    }
     if (cfgChanged) {
       syncTtsFloorButtons();
       renderTtsMiniPlayer();
     }
   }
 
+  const SP_LOCAL_ALLOWED_KEYS = new Set([
+    'autoPlay', 'hideSoundTags', 'sfxEnabled', 'sfxVolume',
+    'ambientEnabled', 'ambientVolume', 'bgmEnabled', 'bgmVolume',
+    'bgmAfterTurn', 'bgmPack', 'voiceFilterEnabled',
+  ]);
+
   function saveTtsConfig(patch, opts = {}) {
     const keys = Object.keys(patch || {});
-    const isLocalAllowedOnly = !opts?.charVoiceOp && keys.length > 0 && keys.every((k) => k === 'autoPlay');
+    const isLocalAllowedOnly = !opts?.charVoiceOp && keys.length > 0 && keys.every((k) => SP_LOCAL_ALLOWED_KEYS.has(k));
     if (!state.bridgeWin && !isLocalAllowedOnly) {
       showToast('请先打开一次故事月台侧栏');
       return ttsState.config;
@@ -1646,6 +1742,9 @@
     writeTtsReadonlySnapshot({ config: optimistic });
     if (ttsAudioEl) {
       try { ttsAudioEl.playbackRate = optimistic.speed; } catch { /* ignore */ }
+    }
+    if (typeof syncAudioEngineWithConfig === 'function') {
+      try { syncAudioEngineWithConfig(); } catch { /* ignore */ }
     }
     syncTtsFloorButtons();
     renderTtsMiniPlayer();
@@ -2414,87 +2513,156 @@
     });
   }
 
+  const SP_SOUND_CUE_PARSE_RE = /[\[［【]\s*(音效|配乐|环境|声场)\s*[:：]\s*([^\]］】\r\n]{1,36}?)\s*[\]］】]/g;
+
+  function normalizeVoiceFilterCue(rawVal) {
+    const v = String(rawVal || '').trim().toLowerCase();
+    if (!v || v === '结束' || v === '关' || v === '关闭' || v === '无' || v === 'end' || v === 'none' || v === '正常') return '';
+    if (v.includes('电话') || v.includes('通话') || v.includes('听筒') || v === 'phone' || v === 'call') return 'phone';
+    if (v.includes('耳语') || v.includes('贴耳') || v.includes('悄悄') || v === 'ear' || v === 'whisper') return 'ear';
+    if (v.includes('隔墙') || v.includes('隔门') || v.includes('闷') || v === 'muffled') return 'muffled';
+    return '';
+  }
+
   function parseProseToTtsSegments(paragraphs) {
     const cfg = ttsState.config;
     const isFullMode = cfg.readMode === 'full';
     const rawSegs = [];
+    const known = isFullMode ? null : collectKnownCharacters();
+    const explicitRe = /\[igs-(char|thought):([^\[\]\r\n]+)\]|\[([^\[\]\r\n]{1,28})\][ \t]*(?:“([^”\r\n]{1,800})”|「([^」\r\n]{1,800})」|『([^』\r\n]{1,800})』)/gi;
+    let activeVoiceFilter = '';
 
-    if (isFullMode) {
-      for (const rawPara of paragraphs) {
-        const cleaned = cleanSpokenText(stripStandardSpeakerPrefixes(rawPara));
-        if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) continue;
-        rawSegs.push({ kind: 'narration', isThought: false, speaker: '旁白', isUser: false, text: cleaned });
+    const pushSpokenSlice = (rawSlice) => {
+      if (!rawSlice) return;
+      if (isFullMode) {
+        const cleaned = cleanSpokenText(stripStandardSpeakerPrefixes(rawSlice));
+        if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) return;
+        rawSegs.push({
+          kind: 'narration',
+          isThought: false,
+          speaker: '旁白',
+          isUser: false,
+          text: cleaned,
+          voiceFilter: activeVoiceFilter,
+        });
+        return;
       }
-    } else {
-      const known = collectKnownCharacters();
-      // 严格只识别标准前缀 [角色全名]“台词” / 「台词」 / 『心里话』 与标准 IGS 标签，不对无标记引号做猜测兜底
-      const explicitRe = /\[igs-(char|thought):([^\[\]\r\n]+)\]|\[([^\[\]\r\n]{1,28})\][ \t]*(?:“([^”\r\n]{1,800})”|「([^」\r\n]{1,800})」|『([^』\r\n]{1,800})』)/gi;
+      const para = cleanSpokenText(rawSlice);
+      if (!para || !/[\p{L}\p{N}]/u.test(para)) return;
       const pushPlainNarration = (plainText) => {
         if (cfg.scope !== 'all') return;
         const slice = String(plainText || '').trim();
         if (!slice || !/[\p{L}\p{N}]/u.test(slice)) return;
-        rawSegs.push({ kind: 'narration', isThought: false, speaker: '旁白', isUser: false, text: slice });
+        rawSegs.push({
+          kind: 'narration',
+          isThought: false,
+          speaker: '旁白',
+          isUser: false,
+          text: slice,
+          voiceFilter: activeVoiceFilter,
+        });
       };
 
-      for (const rawPara of paragraphs) {
-        const para = cleanSpokenText(rawPara);
-        if (!para || !/[\p{L}\p{N}]/u.test(para)) continue;
-        explicitRe.lastIndex = 0;
-        let cursor = 0;
-        let em;
-        while ((em = explicitRe.exec(para)) !== null) {
-          if (em.index > cursor) {
-            pushPlainNarration(para.slice(cursor, em.index));
-          }
-          if (em[1] && em[2]) {
-            const parts = String(em[2]).split('|');
-            const rawSpk = parts.length >= 2 ? parts[0].trim() : '';
-            const spoken = (parts.length >= 2 ? parts[parts.length - 1] : em[2])
-              .trim()
-              .replace(/^[“「『"]|[”」』"]$/g, '')
-              .trim();
-            const isThought = String(em[1]).toLowerCase() === 'thought';
-            if (spoken && /[\p{L}\p{N}]/u.test(spoken)) {
-              const resolved = resolveExplicitSpeaker(rawSpk, known);
-              if (!(resolved.isUser && !cfg.readUserDialogue)) {
-                rawSegs.push({
-                  kind: isThought ? 'thought' : 'dialogue',
-                  isThought,
-                  speaker: resolved.speaker,
-                  isUser: resolved.isUser,
-                  text: spoken,
-                });
-              }
-            }
-          } else if (em[3] && isLikelySpeakerBracket(em[3])) {
-            const headerInfo = parseExplicitHeader(em[3]);
-            const spoken = String(em[4] || em[5] || em[6] || '').trim();
-            const isThought = Boolean(em[6]) || headerInfo.isThought;
-            if (spoken && /[\p{L}\p{N}]/u.test(spoken)) {
-              const resolved = resolveExplicitSpeaker(headerInfo.name, known);
-              if (!(resolved.isUser && !cfg.readUserDialogue)) {
-                rawSegs.push({
-                  kind: isThought ? 'thought' : 'dialogue',
-                  isThought,
-                  speaker: resolved.speaker,
-                  isUser: resolved.isUser,
-                  text: spoken,
-                });
-              }
-            }
-          } else {
-            pushPlainNarration(em[0]);
-          }
-          cursor = em.index + em[0].length;
+      explicitRe.lastIndex = 0;
+      let cursor = 0;
+      let em;
+      while ((em = explicitRe.exec(para)) !== null) {
+        if (em.index > cursor) {
+          pushPlainNarration(para.slice(cursor, em.index));
         }
-        if (cursor < para.length) {
-          pushPlainNarration(para.slice(cursor));
+        if (em[1] && em[2]) {
+          const parts = String(em[2]).split('|');
+          const rawSpk = parts.length >= 2 ? parts[0].trim() : '';
+          const spoken = (parts.length >= 2 ? parts[parts.length - 1] : em[2])
+            .trim()
+            .replace(/^[“「『"]|[”」』"]$/g, '')
+            .trim();
+          const isThought = String(em[1]).toLowerCase() === 'thought';
+          if (spoken && /[\p{L}\p{N}]/u.test(spoken)) {
+            const resolved = resolveExplicitSpeaker(rawSpk, known);
+            if (!(resolved.isUser && !cfg.readUserDialogue)) {
+              rawSegs.push({
+                kind: isThought ? 'thought' : 'dialogue',
+                isThought,
+                speaker: resolved.speaker,
+                isUser: resolved.isUser,
+                text: spoken,
+                voiceFilter: activeVoiceFilter,
+              });
+            }
+          }
+        } else if (em[3] && isLikelySpeakerBracket(em[3])) {
+          const headerInfo = parseExplicitHeader(em[3]);
+          const spoken = String(em[4] || em[5] || em[6] || '').trim();
+          const isThought = Boolean(em[6]) || headerInfo.isThought;
+          if (spoken && /[\p{L}\p{N}]/u.test(spoken)) {
+            const resolved = resolveExplicitSpeaker(headerInfo.name, known);
+            if (!(resolved.isUser && !cfg.readUserDialogue)) {
+              rawSegs.push({
+                kind: isThought ? 'thought' : 'dialogue',
+                isThought,
+                speaker: resolved.speaker,
+                isUser: resolved.isUser,
+                text: spoken,
+                voiceFilter: activeVoiceFilter,
+              });
+            }
+          }
+        } else {
+          pushPlainNarration(em[0]);
         }
+        cursor = em.index + em[0].length;
+      }
+      if (cursor < para.length) {
+        pushPlainNarration(para.slice(cursor));
+      }
+    };
+
+    for (const rawPara of paragraphs) {
+      const text = String(rawPara || '');
+      if (!text.trim()) continue;
+      SP_SOUND_CUE_PARSE_RE.lastIndex = 0;
+      let cursor = 0;
+      let cm;
+      while ((cm = SP_SOUND_CUE_PARSE_RE.exec(text)) !== null) {
+        if (cm.index > cursor) {
+          pushSpokenSlice(text.slice(cursor, cm.index));
+        }
+        const cueKind = String(cm[1] || '').trim();
+        const cueVal = String(cm[2] || '').trim();
+        if (cueKind === '声场') {
+          activeVoiceFilter = normalizeVoiceFilterCue(cueVal);
+        } else if (cueKind === '音效' && cueVal) {
+          rawSegs.push({ kind: 'sfx', sfxName: cueVal, speaker: '音效', text: cueVal });
+        } else if (cueKind === '配乐' && cueVal) {
+          rawSegs.push({ kind: 'cue', cueType: 'bgm', cueValue: cueVal, speaker: '配乐', text: cueVal });
+        } else if (cueKind === '环境' && cueVal) {
+          rawSegs.push({ kind: 'cue', cueType: 'ambient', cueValue: cueVal, speaker: '环境', text: cueVal });
+        }
+        cursor = cm.index + cm[0].length;
+      }
+      if (cursor < text.length) {
+        pushSpokenSlice(text.slice(cursor));
       }
     }
 
     const finalSegs = [];
     for (const seg of rawSegs) {
+      if (seg.kind === 'sfx' || seg.kind === 'cue') {
+        finalSegs.push({
+          id: finalSegs.length,
+          kind: seg.kind,
+          ...(seg.sfxName ? { sfxName: seg.sfxName } : {}),
+          ...(seg.cueType ? { cueType: seg.cueType, cueValue: seg.cueValue } : {}),
+          isThought: false,
+          speaker: seg.speaker,
+          isUser: false,
+          text: seg.text,
+          voiceId: '',
+          voiceOverride: '',
+        });
+        continue;
+      }
       const chunks = splitLongSpokenText(seg.text, cfg.maxSegmentChars || 75);
       for (const ch of chunks) {
         const item = {
@@ -2504,6 +2672,7 @@
           speaker: seg.speaker,
           isUser: seg.isUser,
           text: ch,
+          voiceFilter: seg.voiceFilter || '',
           voiceOverride: '',
         };
         item.voiceId = resolveVoiceForSegment(item);
@@ -2518,6 +2687,1030 @@
   }
 
   // =========================================================================
+  // 广播剧四轨混音引擎（人声质感 + 混合音效 + 持续环境底噪 + 背景音乐）
+  // =========================================================================
+  const SP_AUDIO_CATALOG_KEY = 'story_platform_audio_catalog_v1';
+  const SP_AUDIO_CACHE_NAME = 'sp-radio-audio-v1';
+  const SP_BGM_MOOD_ALIASES = Object.freeze({
+    日常: 'daily', 平常: 'daily', daily: 'daily',
+    欢快: 'cheerful', 欢乐: 'cheerful', 轻快: 'cheerful', 开心: 'cheerful', 快乐: 'cheerful', cheerful: 'cheerful',
+    甜: 'sweet', 甜蜜: 'sweet', 浪漫: 'sweet', 暧昧: 'sweet', 恋爱: 'sweet', sweet: 'sweet',
+    静: 'calm', 安静: 'calm', 宁静: 'calm', 平静: 'calm', 温馨: 'calm', calm: 'calm',
+    悲: 'sad', 悲伤: 'sad', 伤感: 'sad', 哀伤: 'sad', 离别: 'sad', sad: 'sad',
+    紧: 'tense', 紧张: 'tense', 悬疑: 'tense', 对峙: 'tense', 严肃: 'tense', tense: 'tense',
+    战: 'battle', 战斗: 'battle', 打斗: 'battle', battle: 'battle',
+    诡: 'eerie', 诡异: 'eerie', 恐怖: 'eerie', 阴森: 'eerie', 神秘: 'eerie', eerie: 'eerie',
+  });
+  const SP_BGM_MOOD_LABELS = Object.freeze({
+    daily: '日常', cheerful: '欢快', sweet: '甜', calm: '静', sad: '悲', tense: '紧', battle: '战', eerie: '诡',
+  });
+  const SP_BGM_SILENCE_WORDS = new Set(['无声', '静音', '留白', '停', '无', 'silence', 'stop', 'none']);
+  const SP_BGM_MOOD_FALLBACK = Object.freeze({
+    daily: ['calm', 'cheerful'], cheerful: ['daily'], sweet: ['calm', 'daily'], calm: ['daily', 'sweet'],
+    sad: ['calm'], tense: ['eerie', 'battle'], battle: ['tense'], eerie: ['tense'],
+  });
+  const SP_BGM_TRANSITIONS = Object.freeze({
+    normal: { out: 1.4, in: 1.4 },
+    toBattle: { out: 0.35, in: 0.25 },
+    fromBattle: { out: 2.0, in: 1.8 },
+    toSad: { out: 2.4, in: 2.6 },
+    toTense: { out: 0.85, in: 1.2 },
+    silence: { out: 1.6, in: 0 },
+  });
+
+  const audioState = {
+    catalog: readStorageJson(SP_AUDIO_CATALOG_KEY, {
+      counts: { sfxGroups: 0, sfxFiles: 0, ambientFiles: 0, defaultBgmTotal: 0, defaultBgmAvailable: 0, customBgmFiles: 0 },
+      sfx: [],
+      ambient: [],
+      bgmTracks: [],
+      sfxAliases: {},
+    }),
+    catalogLoaded: false,
+    catalogLoading: false,
+    currentBgmMood: '',
+    currentBgmTrack: null,
+    currentBgmSilent: false,
+    currentAmbientLabel: '',
+    currentVoiceFilter: '',
+    playedBgmIds: [],
+    sfxVariantCursor: new Map(),
+    memDataCache: new Map(), // audioId -> ArrayBuffer
+    decodedCache: new Map(), // audioId -> AudioBuffer
+  };
+
+  let audioBus = null;
+  let voiceSourceNode = null;
+  let voiceChainNodes = [];
+  let voiceDuckActive = false;
+  let voiceDuckTimer = null;
+  let sfxDuckActive = false;
+  let sfxDuckTimer = null;
+  let activeSfxTimer = null;
+  let activeAmbientStop = null;
+  let activeBgmSession = null; // { id, track, src, gain, stop }
+  let activeBgmSeq = 0;
+  let busWhiteNoiseBuf = null;
+  let busPinkNoiseBuf = null;
+  let busThoughtImpulse = null;
+
+  function ensureAudioBus() {
+    if (audioBus && audioBus.ctx.state !== 'closed') return audioBus;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+      let ctx;
+      try { ctx = new Ctx({ latencyHint: 'playback' }); } catch { ctx = new Ctx(); }
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -10;
+      compressor.knee.value = 6;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.25;
+      const master = ctx.createGain();
+      master.gain.value = 1;
+      compressor.connect(master);
+      master.connect(ctx.destination);
+
+      const bgm = ctx.createGain();
+      const ambient = ctx.createGain();
+      const sfx = ctx.createGain();
+      const voice = ctx.createGain();
+      const dry = ctx.createGain();
+      bgm.connect(compressor);
+      ambient.connect(compressor);
+      sfx.connect(compressor);
+      voice.connect(compressor);
+      dry.connect(compressor);
+
+      audioBus = { ctx, compressor, master, bgm, ambient, sfx, voice, dry };
+      busWhiteNoiseBuf = null;
+      busPinkNoiseBuf = null;
+      busThoughtImpulse = null;
+      syncAudioEngineWithConfig();
+      return audioBus;
+    } catch {
+      return null;
+    }
+  }
+
+  function resumeRadioAudioBus() {
+    const bus = ensureAudioBus();
+    if (!bus) return Promise.resolve(null);
+    if (bus.ctx.state === 'running') return Promise.resolve(bus);
+    try {
+      return Promise.resolve(bus.ctx.resume()).then(() => bus).catch(() => bus);
+    } catch {
+      return Promise.resolve(bus);
+    }
+  }
+
+  function getWhiteNoiseBuffer(ctx) {
+    if (busWhiteNoiseBuf && busWhiteNoiseBuf._ctx === ctx) return busWhiteNoiseBuf;
+    const len = Math.floor((ctx.sampleRate || 44100) * 3);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate || 44100);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i += 1) d[i] = Math.random() * 2 - 1;
+    buf._ctx = ctx;
+    busWhiteNoiseBuf = buf;
+    return buf;
+  }
+
+  function getPinkNoiseBuffer(ctx) {
+    if (busPinkNoiseBuf && busPinkNoiseBuf._ctx === ctx) return busPinkNoiseBuf;
+    const len = Math.floor((ctx.sampleRate || 44100) * 6);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate || 44100);
+    const d = buf.getChannelData(0);
+    let b0 = 0; let b1 = 0; let b2 = 0; let b3 = 0; let b4 = 0; let b5 = 0; let b6 = 0;
+    for (let i = 0; i < len; i += 1) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+      b6 = white * 0.115926;
+    }
+    buf._ctx = ctx;
+    busPinkNoiseBuf = buf;
+    return buf;
+  }
+
+  function getThoughtImpulseBuffer(ctx) {
+    if (busThoughtImpulse && busThoughtImpulse._ctx === ctx) return busThoughtImpulse;
+    const sr = ctx.sampleRate || 44100;
+    const len = Math.floor(sr * 0.55);
+    const buf = ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch += 1) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i += 1) {
+        const decay = Math.pow(1 - i / len, 2.8);
+        d[i] = (Math.random() * 2 - 1) * decay * 0.65;
+      }
+    }
+    buf._ctx = ctx;
+    busThoughtImpulse = buf;
+    return buf;
+  }
+
+  function effectiveBgmGain() {
+    const cfg = ttsState.config;
+    if (!cfg.bgmEnabled) return 0;
+    let g = Number(cfg.bgmVolume ?? 0.45);
+    if (voiceDuckActive) g *= 0.48;
+    if (sfxDuckActive) g *= 0.62;
+    return Math.max(0, Math.min(1, g));
+  }
+
+  function effectiveAmbientGain() {
+    const cfg = ttsState.config;
+    if (!cfg.ambientEnabled) return 0;
+    let g = Number(cfg.ambientVolume ?? 0.4);
+    if (voiceDuckActive) g *= 0.84;
+    if (sfxDuckActive) g *= 0.68;
+    return Math.max(0, Math.min(1, g));
+  }
+
+  function retargetMixGains(rampSec = 0.25) {
+    const bus = audioBus;
+    if (!bus || bus.ctx.state === 'closed') return;
+    const now = bus.ctx.currentTime;
+    const tc = Math.max(0.03, rampSec / 3);
+    try {
+      bus.bgm.gain.setTargetAtTime(effectiveBgmGain(), now, tc);
+      bus.ambient.gain.setTargetAtTime(effectiveAmbientGain(), now, tc);
+      bus.sfx.gain.setTargetAtTime(ttsState.config.sfxEnabled ? Number(ttsState.config.sfxVolume ?? 0.8) : 0, now, 0.04);
+    } catch { /* ignore */ }
+  }
+
+  function setVoiceDucking(active, { immediate = false } = {}) {
+    clearTimeout(voiceDuckTimer);
+    voiceDuckTimer = null;
+    if (active) {
+      if (!voiceDuckActive) {
+        voiceDuckActive = true;
+        retargetMixGains(0.24);
+      }
+      return;
+    }
+    if (!voiceDuckActive) return;
+    if (immediate) {
+      voiceDuckActive = false;
+      retargetMixGains(0.5);
+      return;
+    }
+    voiceDuckTimer = setTimeout(() => {
+      voiceDuckTimer = null;
+      voiceDuckActive = false;
+      retargetMixGains(0.9);
+    }, 2200);
+  }
+
+  function pulseSfxDucking(durationMs = 500) {
+    clearTimeout(sfxDuckTimer);
+    sfxDuckActive = true;
+    retargetMixGains(0.14);
+    sfxDuckTimer = setTimeout(() => {
+      sfxDuckTimer = null;
+      sfxDuckActive = false;
+      retargetMixGains(0.35);
+    }, Math.max(220, Math.min(2400, durationMs)));
+  }
+
+  function applyVoiceChainForMode(mode) {
+    audioState.currentVoiceFilter = mode || '';
+    const bus = audioBus;
+    if (!bus || !voiceSourceNode) return;
+    const effective = ttsState.config.voiceFilterEnabled !== false ? (mode || '') : '';
+    try {
+      voiceSourceNode.disconnect();
+      for (const n of voiceChainNodes) { try { n.disconnect(); } catch { /* ignore */ } }
+      voiceChainNodes = [];
+      const ctx = bus.ctx;
+      if (effective === 'thought') {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 4800;
+        const dryG = ctx.createGain();
+        dryG.gain.value = 0.82;
+        const conv = ctx.createConvolver();
+        conv.buffer = getThoughtImpulseBuffer(ctx);
+        const wetG = ctx.createGain();
+        wetG.gain.value = 0.28;
+        voiceSourceNode.connect(lp);
+        lp.connect(dryG);
+        dryG.connect(bus.voice);
+        lp.connect(conv);
+        conv.connect(wetG);
+        wetG.connect(bus.voice);
+        voiceChainNodes = [lp, dryG, conv, wetG];
+      } else if (effective === 'phone') {
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 340;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 2850;
+        const g = ctx.createGain();
+        g.gain.value = 0.94;
+        voiceSourceNode.connect(hp);
+        hp.connect(lp);
+        lp.connect(g);
+        g.connect(bus.dry);
+        voiceChainNodes = [hp, lp, g];
+      } else if (effective === 'ear') {
+        const shelf = ctx.createBiquadFilter();
+        shelf.type = 'lowshelf';
+        shelf.frequency.value = 220;
+        shelf.gain.value = 4;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 6800;
+        const g = ctx.createGain();
+        g.gain.value = 0.82;
+        voiceSourceNode.connect(shelf);
+        shelf.connect(lp);
+        lp.connect(g);
+        g.connect(bus.dry);
+        voiceChainNodes = [shelf, lp, g];
+      } else if (effective === 'muffled') {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 650;
+        const g = ctx.createGain();
+        g.gain.value = 0.68;
+        voiceSourceNode.connect(lp);
+        lp.connect(g);
+        g.connect(bus.voice);
+        voiceChainNodes = [lp, g];
+      } else {
+        voiceSourceNode.connect(bus.voice);
+      }
+    } catch {
+      try { voiceSourceNode.connect(bus.voice); } catch { /* ignore */ }
+    }
+  }
+
+  function attachVoiceElementToBus(audioEl) {
+    if (!audioEl || voiceSourceNode) return;
+    const bus = ensureAudioBus();
+    if (!bus) return;
+    try {
+      voiceSourceNode = bus.ctx.createMediaElementSource(audioEl);
+      voiceSourceNode.connect(bus.voice);
+    } catch {
+      voiceSourceNode = null;
+    }
+  }
+
+  function syncAudioEngineWithConfig() {
+    retargetMixGains(0.22);
+    if (!ttsState.config.ambientEnabled && activeAmbientStop) {
+      stopAmbientNow(0.4);
+    } else if (ttsState.config.ambientEnabled && audioState.currentAmbientLabel && !activeAmbientStop && ttsState.status === 'playing') {
+      setAmbientByName(audioState.currentAmbientLabel);
+    }
+    if (!ttsState.config.bgmEnabled && activeBgmSession) {
+      stopBgmNow(0.45);
+    } else if (ttsState.config.bgmEnabled && audioState.currentBgmMood && !audioState.currentBgmSilent && !activeBgmSession && ttsState.status === 'playing') {
+      applyBgmCue(audioState.currentBgmMood);
+    }
+    if (voiceSourceNode) {
+      applyVoiceChainForMode(audioState.currentVoiceFilter);
+    }
+  }
+
+  async function refreshAudioCatalog({ silent = true } = {}) {
+    if (!state.bridgeWin || audioState.catalogLoading) return audioState.catalog;
+    audioState.catalogLoading = true;
+    try {
+      const res = await sendBridgeAction('getAudioCatalog', { saveName: state.data?.activeSave || '' }, 10000);
+      if (res?.ok) {
+        audioState.catalog = {
+          counts: res.counts || audioState.catalog.counts,
+          sfx: Array.isArray(res.sfx) ? res.sfx : [],
+          ambient: Array.isArray(res.ambient) ? res.ambient : [],
+          bgmTracks: Array.isArray(res.bgmTracks) ? res.bgmTracks : [],
+          sfxAliases: res.sfxAliases && typeof res.sfxAliases === 'object' ? res.sfxAliases : {},
+        };
+        audioState.catalogLoaded = true;
+        writeStorageJson(SP_AUDIO_CATALOG_KEY, audioState.catalog);
+        if (res.tts) applyDesktopTtsSnapshot(res.tts);
+        if (state.open && state.module === 'tts' && state.ttsTab === 'play') renderDrawer();
+        if (!silent) {
+          const c = audioState.catalog.counts;
+          showToast(`已刷新目录：音效 ${c.sfxGroups || 0} 组 · 环境 ${c.ambientFiles || 0} 个 · 配乐 ${(c.defaultBgmAvailable || 0) + (c.customBgmFiles || 0)} 首`);
+        }
+      }
+    } catch {
+      if (!silent) showToast('读取本机音频目录失败');
+    } finally {
+      audioState.catalogLoading = false;
+    }
+    return audioState.catalog;
+  }
+
+  function dataUrlToArrayBuffer(dataUrl) {
+    const str = String(dataUrl || '');
+    const comma = str.indexOf(',');
+    if (comma < 0) return null;
+    const bin = atob(str.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  async function loadAudioBufferById(audioId) {
+    const id = String(audioId || '').trim();
+    if (!id) return null;
+    const bus = ensureAudioBus();
+    if (!bus) return null;
+    if (audioState.decodedCache.has(id)) return audioState.decodedCache.get(id);
+
+    let arrayBuf = audioState.memDataCache.get(id) || null;
+    const cacheKey = `https://sp-audio.local/${encodeURIComponent(id)}`;
+    if (!arrayBuf && typeof caches !== 'undefined') {
+      try {
+        const cache = await caches.open(SP_AUDIO_CACHE_NAME);
+        const hit = await cache.match(cacheKey);
+        if (hit) arrayBuf = await hit.arrayBuffer();
+      } catch { /* ignore */ }
+    }
+    if (!arrayBuf && state.bridgeWin) {
+      try {
+        const res = await sendBridgeAction('readAudioFile', { id }, 18000);
+        if (res?.ok && res.dataUrl) {
+          arrayBuf = dataUrlToArrayBuffer(res.dataUrl);
+          if (arrayBuf && typeof caches !== 'undefined') {
+            try {
+              const cache = await caches.open(SP_AUDIO_CACHE_NAME);
+              await cache.put(cacheKey, new Response(arrayBuf.slice(0), {
+                headers: { 'Content-Type': res.mime || 'audio/mpeg' },
+              }));
+            } catch { /* ignore */ }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    if (!arrayBuf) return null;
+    audioState.memDataCache.set(id, arrayBuf);
+    if (audioState.memDataCache.size > 40) {
+      audioState.memDataCache.delete(audioState.memDataCache.keys().next().value);
+    }
+    try {
+      const decoded = await bus.ctx.decodeAudioData(arrayBuf.slice(0));
+      audioState.decodedCache.set(id, decoded);
+      if (audioState.decodedCache.size > 24) {
+        audioState.decodedCache.delete(audioState.decodedCache.keys().next().value);
+      }
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  // —— 混合瞬时音效：本地真实文件优先 + 上游移植具象配方 + 拟声字 5 族兜底 ——
+  const spP = (wave, from, to, start, duration, gain, extra = {}) => ({ wave, from, to, start, duration, gain, ...extra });
+  const spN = (from, to, start, duration, gain, extra = {}) => ({ wave: 'noise', from, to, start, duration, gain, filter: 'bandpass', q: 1, attack: 0.002, sweep: 1, ...extra });
+
+  const SYNTH_SFX_PRESETS = Object.freeze({
+    knock: [
+      spP('sine', 122, 68, 0, 0.15, 0.72, { attack: 0.002, sweep: 1 }),
+      spN(900, 620, 0, 0.06, 0.55, { filter: 'lowpass', q: 0.9 }),
+      spP('sine', 120, 66, 0.36, 0.15, 0.7, { attack: 0.002, sweep: 1 }),
+      spN(880, 600, 0.36, 0.06, 0.52, { filter: 'lowpass', q: 0.9 }),
+      spP('sine', 118, 65, 0.72, 0.16, 0.68, { attack: 0.002, sweep: 1 }),
+      spN(860, 580, 0.72, 0.06, 0.5, { filter: 'lowpass', q: 0.9 }),
+    ],
+    doorbell: [
+      spP('sine', 659, 659, 0, 0.85, 0.65, { attack: 0.004 }),
+      spP('sine', 1318, 1318, 0, 0.38, 0.18, { attack: 0.004 }),
+      spP('sine', 523, 523, 0.52, 1.1, 0.65, { attack: 0.004 }),
+      spP('sine', 1046, 1046, 0.52, 0.45, 0.18, { attack: 0.004 }),
+    ],
+    ring: [0, 0.24, 1.05, 1.29].flatMap((s) => [
+      spP('sine', 1318, 1318, s, 0.05, 0.5, { attack: 0.002 }),
+      spP('sine', 1568, 1568, s + 0.05, 0.05, 0.5, { attack: 0.002 }),
+      spP('sine', 1318, 1318, s + 0.1, 0.05, 0.5, { attack: 0.002 }),
+      spP('sine', 1568, 1568, s + 0.15, 0.05, 0.5, { attack: 0.002 }),
+    ]),
+    hangup: [
+      spN(3200, 1800, 0, 0.035, 0.65, { q: 1.6 }),
+      spP('sine', 180, 90, 0, 0.07, 0.48, { attack: 0.001, sweep: 1 }),
+      spP('sine', 480, 480, 0.16, 0.18, 0.48, { attack: 0.004 }),
+      spP('sine', 480, 480, 0.44, 0.18, 0.48, { attack: 0.004 }),
+      spP('sine', 480, 480, 0.72, 0.34, 0.48, { attack: 0.004 }),
+    ],
+    door: [
+      spN(2400, 1600, 0, 0.05, 0.28, { filter: 'highpass', q: 0.7 }),
+      spP('sine', 112, 56, 0.03, 0.22, 0.62, { attack: 0.003, sweep: 1 }),
+      spN(650, 260, 0.03, 0.18, 0.5, { filter: 'lowpass', q: 0.7 }),
+    ],
+    dooropen: [
+      spN(2600, 1800, 0, 0.04, 0.35, { q: 1.8 }),
+      spP('sawtooth', 168, 134, 0.08, 0.38, 0.08, { attack: 0.06, sweep: 1 }),
+      spN(920, 520, 0.06, 0.34, 0.24, { filter: 'bandpass', q: 2.2, attack: 0.04 }),
+    ],
+    footsteps: [0, 0.34, 0.68].flatMap((s, idx) => [
+      spP('sine', 105 - idx * 4, 58, s, 0.09, 0.42, { attack: 0.003, sweep: 1 }),
+      spN(900, 320, s, 0.07, 0.35, { filter: 'lowpass', q: 0.8 }),
+    ]),
+    cup: [
+      spP('sine', 1680, 1680, 0, 0.24, 0.36, { attack: 0.002 }),
+      spP('sine', 3320, 3320, 0, 0.12, 0.16, { attack: 0.002 }),
+      spN(2600, 1200, 0, 0.04, 0.32, { filter: 'bandpass', q: 1.4 }),
+    ],
+    pour: [
+      spN(1400, 2600, 0, 0.85, 0.32, { filter: 'bandpass', q: 1.3, attack: 0.08 }),
+      spP('sine', 420, 920, 0.15, 0.08, 0.16, { attack: 0.004, sweep: 1 }),
+      spP('sine', 520, 1180, 0.42, 0.08, 0.14, { attack: 0.004, sweep: 1 }),
+      spP('sine', 610, 1340, 0.68, 0.08, 0.14, { attack: 0.004, sweep: 1 }),
+    ],
+    paper: [
+      spN(2600, 4200, 0, 0.16, 0.52, { attack: 0.01, q: 0.9 }),
+      spN(3400, 2200, 0.14, 0.2, 0.44, { attack: 0.015, q: 0.8 }),
+    ],
+    rustle: [
+      spN(3200, 2200, 0, 0.34, 0.28, { attack: 0.04, q: 0.8 }),
+      spN(2600, 1700, 0.24, 0.38, 0.22, { attack: 0.05, q: 0.8 }),
+    ],
+    heartbeat: [
+      spP('sine', 70, 46, 0, 0.16, 0.85, { attack: 0.004, sweep: 1 }),
+      spP('sine', 62, 42, 0.22, 0.2, 0.68, { attack: 0.004, sweep: 1 }),
+      spP('sine', 70, 46, 0.96, 0.16, 0.85, { attack: 0.004, sweep: 1 }),
+      spP('sine', 62, 42, 1.18, 0.2, 0.68, { attack: 0.004, sweep: 1 }),
+    ],
+    tinnitus: [
+      spP('sine', 5200, 5200, 0, 1.15, 0.14, { attack: 0.02 }),
+      spP('sine', 5240, 5240, 0, 1.15, 0.07, { attack: 0.02 }),
+    ],
+    slap: [
+      spN(2600, 2600, 0, 0.05, 0.85, { filter: 'highpass' }),
+      spN(1900, 1300, 0.004, 0.09, 0.65, { q: 1.3 }),
+      spP('sine', 210, 95, 0, 0.07, 0.45, { attack: 0.001, sweep: 1 }),
+    ],
+    punch: [
+      spN(1100, 160, 0, 0.18, 0.88, { filter: 'lowpass', q: 0.8 }),
+      spP('sine', 120, 46, 0, 0.2, 0.85, { attack: 0.002, sweep: 1 }),
+    ],
+    notify: [
+      spP('sine', 1046, 1318, 0, 0.09, 0.55, { attack: 0.003 }),
+      spP('sine', 1568, 1760, 0.08, 0.16, 0.5, { attack: 0.003 }),
+    ],
+    chime: [
+      spP('triangle', 1047, 1047, 0, 0.34, 0.42, { attack: 0.002 }),
+      spP('triangle', 1568, 1568, 0.12, 0.42, 0.4, { attack: 0.002 }),
+      spP('sine', 3136, 3136, 0.12, 0.22, 0.14, { attack: 0.002 }),
+    ],
+    candle: [
+      spN(2600, 5200, 0, 0.18, 0.38, { attack: 0.02, q: 0.8 }),
+      spN(1000, 320, 0.22, 0.32, 0.32, { filter: 'lowpass', attack: 0.04, q: 0.7 }),
+    ],
+    sword: [
+      spN(5200, 900, 0, 0.2, 0.52, { q: 1.2 }),
+      spP('sine', 1840, 1920, 0.03, 0.48, 0.22, { attack: 0.003, sweep: 1 }),
+      spP('sine', 3920, 3860, 0.03, 0.28, 0.1, { attack: 0.002 }),
+    ],
+    brake: [
+      spN(2700, 1900, 0, 0.65, 0.34, { q: 6, attack: 0.03 }),
+      spP('sine', 90, 50, 0.62, 0.24, 0.48, { attack: 0.004, sweep: 1 }),
+    ],
+    thunder: [
+      spN(460, 95, 0, 1.4, 0.78, { filter: 'lowpass', q: 0.7, attack: 0.02 }),
+      spP('sine', 78, 36, 0, 0.85, 0.65, { attack: 0.01, sweep: 1 }),
+    ],
+    alarm: [0, 0.52, 1.04].flatMap((b) => [0, 1, 2].map((i) => spP('triangle', i % 2 ? 2093 : 1760, i % 2 ? 2093 : 1760, b + i * 0.1, 0.075, 0.28, { attack: 0.003 }))),
+    impact: [
+      spN(900, 120, 0, 0.42, 0.85, { filter: 'lowpass', q: 0.7, attack: 0.003 }),
+      spP('sine', 120, 42, 0, 0.36, 0.82, { attack: 0.003, sweep: 1 }),
+    ],
+    crack: [
+      spN(2600, 2600, 0, 0.06, 0.85, { filter: 'highpass', attack: 0.001 }),
+      spN(4200, 3000, 0.025, 0.05, 0.55, { q: 2, attack: 0.001 }),
+    ],
+    metal: [
+      spP('sine', 1760, 1760, 0, 0.65, 0.42, { attack: 0.002 }),
+      spP('sine', 3520, 3520, 0, 0.28, 0.14, { attack: 0.002 }),
+      spP('sine', 4858, 4858, 0, 0.12, 0.09, { attack: 0.001 }),
+    ],
+    whoosh: [
+      spN(400, 2600, 0, 0.36, 0.72, { q: 1.4, attack: 0.1 }),
+    ],
+    thud: [
+      spN(600, 200, 0, 0.22, 0.7, { filter: 'lowpass', attack: 0.003 }),
+      spP('sine', 110, 62, 0, 0.16, 0.45, { attack: 0.003, sweep: 1 }),
+    ],
+  });
+
+  const SYNTH_SFX_KEYWORDS = Object.freeze([
+    [/敲门|扣门|敲窗|敲击|叩门/, 'knock'],
+    [/门铃|按铃/, 'doorbell'],
+    [/来电|电话铃|响铃|手机响/, 'ring'],
+    [/挂断|挂电话|忙音|嘟嘟/, 'hangup'],
+    [/推门|开门|拉门|门轴|吱呀/, 'dooropen'],
+    [/关门|甩门|锁门|落锁|车门/, 'door'],
+    [/脚步|走近|走远|皮鞋|高跟鞋|跑/, 'footsteps'],
+    [/碰杯|举杯|茶杯|杯子|放杯|放下杯|碗筷|瓷/, 'cup'],
+    [/倒茶|倒水|斟茶|水花|泼水|淋浴|溅水/, 'pour'],
+    [/翻书|翻页|纸张|信纸|展信|拆信|撕纸|写字/, 'paper'],
+    [/衣料|衣袖|披衣|布料|起身|拉窗帘|摩擦/, 'rustle'],
+    [/心跳|扑通/, 'heartbeat'],
+    [/耳鸣/, 'tinnitus'],
+    [/巴掌|耳光|扇/, 'slap'],
+    [/重击|挥拳|打斗|击中|捶/, 'punch'],
+    [/短信|微信|提示音|消息|通知|震动/, 'notify'],
+    [/风铃|铃铛|铜铃|下课铃|上课铃|铃声/, 'chime'],
+    [/火柴|打火机|点烛|点火|蜡烛/, 'candle'],
+    [/拔剑|出鞘|剑鸣|刀锋|劈砍/, 'sword'],
+    [/急刹|刹车|轮胎/, 'brake'],
+    [/惊雷|打雷|雷声|雷鸣/, 'thunder'],
+    [/闹钟|警报/, 'alarm'],
+  ]);
+
+  function resolveSynthSfxPreset(name) {
+    const clean = String(name || '').trim();
+    for (const [re, key] of SYNTH_SFX_KEYWORDS) {
+      if (re.test(clean)) return SYNTH_SFX_PRESETS[key];
+    }
+    for (const ch of Array.from(clean)) {
+      if ('砰轰咚嘭哐隆镗'.includes(ch)) return SYNTH_SFX_PRESETS.impact;
+      if ('啪咔嚓喀噼劈啦'.includes(ch)) return SYNTH_SFX_PRESETS.crack;
+      if ('叮铛当锵玎'.includes(ch)) return SYNTH_SFX_PRESETS.metal;
+      if ('唰嗖呼哗飕刷'.includes(ch)) return SYNTH_SFX_PRESETS.whoosh;
+    }
+    return clean.includes('!') || clean.includes('！') || clean.length >= 4
+      ? SYNTH_SFX_PRESETS.impact
+      : SYNTH_SFX_PRESETS.thud;
+  }
+
+  function playSynthPartialsOnBus(partials) {
+    const bus = ensureAudioBus();
+    if (!bus || !Array.isArray(partials) || !partials.length) return 0;
+    const ctx = bus.ctx;
+    const base = ctx.currentTime + 0.015;
+    let maxEnd = 0;
+    for (const q of partials) {
+      const at = base + q.start;
+      const dur = q.duration;
+      const peak = q.gain * 0.42;
+      const attack = q.attack ?? 0.004;
+      maxEnd = Math.max(maxEnd, q.start + dur);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.linearRampToValueAtTime(Math.max(0.0002, peak), at + attack);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+      gain.connect(bus.sfx);
+      if (q.wave === 'noise') {
+        const src = ctx.createBufferSource();
+        src.buffer = getWhiteNoiseBuffer(ctx);
+        src.loop = true;
+        const flt = ctx.createBiquadFilter();
+        flt.type = q.filter || 'bandpass';
+        flt.Q.setValueAtTime(q.q ?? 1, at);
+        flt.frequency.setValueAtTime(q.from, at);
+        if (q.from !== q.to) flt.frequency.exponentialRampToValueAtTime(Math.max(40, q.to), at + dur * (q.sweep ?? 1));
+        src.connect(flt);
+        flt.connect(gain);
+        src.onended = () => { try { src.disconnect(); flt.disconnect(); gain.disconnect(); } catch { /* ignore */ } };
+        src.start(at, Math.random() * 1.5);
+        src.stop(at + dur + 0.03);
+      } else {
+        const osc = ctx.createOscillator();
+        osc.type = q.wave || 'sine';
+        osc.frequency.setValueAtTime(q.from, at);
+        if (q.from !== q.to) osc.frequency.exponentialRampToValueAtTime(Math.max(20, q.to), at + dur * (q.sweep ?? 0.6));
+        osc.connect(gain);
+        osc.onended = () => { try { osc.disconnect(); gain.disconnect(); } catch { /* ignore */ } };
+        osc.start(at);
+        osc.stop(at + dur + 0.03);
+      }
+    }
+    const ms = Math.round(maxEnd * 1000);
+    if (ms > 0) pulseSfxDucking(ms + 120);
+    return ms;
+  }
+
+  function findLocalSfxGroup(rawName) {
+    const clean = String(rawName || '').trim();
+    if (!clean) return null;
+    const aliases = audioState.catalog?.sfxAliases || {};
+    const mapped = aliases[clean] || clean;
+    const norm = mapped.toLowerCase().replace(/\s+/g, '');
+    const list = audioState.catalog?.sfx || [];
+    let hit = list.find((g) => g.key === norm || g.label === mapped);
+    if (!hit) hit = list.find((g) => norm.includes(g.key) || g.key.includes(norm));
+    return hit || null;
+  }
+
+  async function playSfxByName(rawName) {
+    if (!ttsState.config.sfxEnabled || !(Number(ttsState.config.sfxVolume ?? 0.8) > 0)) {
+      return { played: false, durationMs: 0, source: 'muted' };
+    }
+    const bus = await resumeRadioAudioBus();
+    if (!bus) return { played: false, durationMs: 0, source: 'none' };
+
+    const group = findLocalSfxGroup(rawName);
+    if (group && Array.isArray(group.variants) && group.variants.length) {
+      const idx = (audioState.sfxVariantCursor.get(group.key) || 0) % group.variants.length;
+      audioState.sfxVariantCursor.set(group.key, idx + 1);
+      const chosen = group.variants[idx];
+      const buf = await loadAudioBufferById(chosen.id);
+      if (buf) {
+        const src = bus.ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(bus.sfx);
+        src.onended = () => { try { src.disconnect(); } catch { /* ignore */ } };
+        src.start();
+        const ms = Math.round((buf.duration || 0.6) * 1000);
+        pulseSfxDucking(Math.min(2000, ms + 120));
+        return { played: true, durationMs: ms, source: 'local' };
+      }
+    }
+
+    const ms = playSynthPartialsOnBus(resolveSynthSfxPreset(rawName));
+    return { played: ms > 0, durationMs: ms, source: 'synth' };
+  }
+
+  // —— 混合持续环境底噪：本地循环音频优先 + 实时环境合成器 ——
+  function stopAmbientNow(fadeSec = 0.8) {
+    const fn = activeAmbientStop;
+    activeAmbientStop = null;
+    if (typeof fn === 'function') {
+      try { fn(fadeSec); } catch { /* ignore */ }
+    }
+  }
+
+  function startSynthAmbient(label) {
+    const bus = ensureAudioBus();
+    if (!bus) return null;
+    const ctx = bus.ctx;
+    const clean = String(label || '');
+    const wrap = ctx.createGain();
+    wrap.gain.setValueAtTime(0.0001, ctx.currentTime);
+    wrap.gain.linearRampToValueAtTime(1, ctx.currentTime + 1.1);
+    wrap.connect(bus.ambient);
+
+    const nodes = [wrap];
+    const timers = [];
+    const addNoiseLayer = (pink, type, freq, q, gainVal, lfoHz = 0, lfoDepth = 0) => {
+      const src = ctx.createBufferSource();
+      src.buffer = pink ? getPinkNoiseBuffer(ctx) : getWhiteNoiseBuffer(ctx);
+      src.loop = true;
+      const flt = ctx.createBiquadFilter();
+      flt.type = type;
+      flt.frequency.value = freq;
+      flt.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.value = gainVal;
+      src.connect(flt);
+      flt.connect(g);
+      g.connect(wrap);
+      src.start(0, Math.random() * 2);
+      nodes.push(src, flt, g);
+      if (lfoHz > 0 && lfoDepth > 0) {
+        const lfo = ctx.createOscillator();
+        const depth = ctx.createGain();
+        lfo.frequency.value = lfoHz;
+        depth.gain.value = lfoDepth;
+        lfo.connect(depth);
+        depth.connect(flt.frequency);
+        lfo.start();
+        nodes.push(lfo, depth);
+      }
+    };
+
+    if (/雨|暴雨|细雨|雨夜/.test(clean)) {
+      addNoiseLayer(true, 'bandpass', 1100, 0.55, 0.55, 0.14, 220);
+      addNoiseLayer(false, 'highpass', 3200, 0.7, 0.16);
+    } else if (/篝火|壁炉|炉火|柴火|火/.test(clean)) {
+      addNoiseLayer(true, 'lowpass', 360, 0.8, 0.45, 0.35, 90);
+      const t = setInterval(() => {
+        if (!activeAmbientStop) return;
+        try {
+          const s = ctx.createBufferSource();
+          s.buffer = getWhiteNoiseBuffer(ctx);
+          const f = ctx.createBiquadFilter();
+          f.type = 'highpass';
+          f.frequency.value = 3200 + Math.random() * 2200;
+          const g = ctx.createGain();
+          const now = ctx.currentTime;
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(0.08 + Math.random() * 0.1, now + 0.002);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);
+          s.connect(f); f.connect(g); g.connect(wrap);
+          s.start(now, Math.random()); s.stop(now + 0.03);
+        } catch { /* ignore */ }
+      }, 420);
+      timers.push(t);
+    } else if (/海|浪|沙滩|港|码头/.test(clean)) {
+      addNoiseLayer(true, 'lowpass', 580, 0.65, 0.55, 0.11, 260);
+    } else if (/溪|泉|河|水/.test(clean)) {
+      addNoiseLayer(true, 'bandpass', 1400, 0.9, 0.42, 0.22, 320);
+    } else if (/钟表|钟|滴答|卧室|书房/.test(clean)) {
+      addNoiseLayer(true, 'lowpass', 240, 0.7, 0.12);
+      const t = setInterval(() => {
+        if (!activeAmbientStop) return;
+        try {
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          const now = ctx.currentTime;
+          o.type = 'triangle';
+          o.frequency.setValueAtTime(1400, now);
+          g.gain.setValueAtTime(0.0001, now);
+          g.gain.linearRampToValueAtTime(0.12, now + 0.002);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+          o.connect(g); g.connect(wrap);
+          o.start(now); o.stop(now + 0.04);
+        } catch { /* ignore */ }
+      }, 1000);
+      timers.push(t);
+    } else if (/咖啡|街|市|人声|酒馆|茶馆|食堂|餐厅/.test(clean)) {
+      addNoiseLayer(true, 'bandpass', 620, 0.75, 0.46, 0.18, 120);
+      addNoiseLayer(true, 'bandpass', 1500, 1.2, 0.18, 0.28, 160);
+    } else if (/列车|火车|地铁|电车|车内/.test(clean)) {
+      addNoiseLayer(true, 'lowpass', 280, 0.75, 0.52, 0.6, 55);
+    } else {
+      // 默认柔和风声/室内气场
+      addNoiseLayer(true, 'bandpass', 480, 0.85, 0.36, 0.12, 160);
+    }
+
+    return (fadeSec = 0.8) => {
+      for (const t of timers) clearInterval(t);
+      const now = ctx.currentTime;
+      try {
+        wrap.gain.cancelScheduledValues(now);
+        wrap.gain.setValueAtTime(Math.max(0.0001, wrap.gain.value), now);
+        wrap.gain.linearRampToValueAtTime(0.0001, now + Math.max(0.08, fadeSec));
+      } catch { /* ignore */ }
+      setTimeout(() => {
+        for (const n of nodes) {
+          try { n.stop?.(); } catch { /* ignore */ }
+          try { n.disconnect?.(); } catch { /* ignore */ }
+        }
+      }, Math.round(fadeSec * 1000) + 120);
+    };
+  }
+
+  async function setAmbientByName(rawName) {
+    const clean = String(rawName || '').trim();
+    if (!clean || /^(?:无|停|关|关闭|安静|静|none|off|stop)$/i.test(clean)) {
+      audioState.currentAmbientLabel = '';
+      stopAmbientNow(0.9);
+      renderTtsMiniPlayer();
+      return;
+    }
+    audioState.currentAmbientLabel = clean;
+    renderTtsMiniPlayer();
+    if (!ttsState.config.ambientEnabled || !(Number(ttsState.config.ambientVolume ?? 0.4) > 0)) {
+      stopAmbientNow(0.4);
+      return;
+    }
+    const bus = await resumeRadioAudioBus();
+    if (!bus) return;
+    stopAmbientNow(0.7);
+
+    const norm = clean.toLowerCase().replace(/\s+/g, '');
+    const list = audioState.catalog?.ambient || [];
+    const hit = list.find((a) => a.key === norm || a.label === clean) || list.find((a) => norm.includes(a.key) || a.key.includes(norm));
+    if (hit) {
+      const buf = await loadAudioBufferById(hit.id);
+      if (buf && audioState.currentAmbientLabel === clean && ttsState.config.ambientEnabled) {
+        const ctx = bus.ctx;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, ctx.currentTime);
+        g.gain.linearRampToValueAtTime(1, ctx.currentTime + 1.1);
+        src.connect(g);
+        g.connect(bus.ambient);
+        src.start();
+        activeAmbientStop = (fadeSec = 0.8) => {
+          const now = ctx.currentTime;
+          try {
+            g.gain.cancelScheduledValues(now);
+            g.gain.setValueAtTime(Math.max(0.0001, g.gain.value), now);
+            g.gain.linearRampToValueAtTime(0.0001, now + Math.max(0.08, fadeSec));
+          } catch { /* ignore */ }
+          setTimeout(() => {
+            try { src.stop(); } catch { /* ignore */ }
+            try { src.disconnect(); g.disconnect(); } catch { /* ignore */ }
+          }, Math.round(fadeSec * 1000) + 100);
+        };
+        return;
+      }
+    }
+    if (audioState.currentAmbientLabel === clean && ttsState.config.ambientEnabled) {
+      activeAmbientStop = startSynthAmbient(clean);
+    }
+  }
+
+  // —— 背景音乐（BGM）：情绪池轮播 + 交叉淡入淡出 ——
+  function resolveBgmTransitionSec(fromMood, toMood, isSilence) {
+    if (isSilence) return SP_BGM_TRANSITIONS.silence;
+    if (toMood === 'battle' && fromMood !== 'battle') return SP_BGM_TRANSITIONS.toBattle;
+    if (fromMood === 'battle' && toMood !== 'battle') return SP_BGM_TRANSITIONS.fromBattle;
+    if (toMood === 'sad' && fromMood !== 'sad') return SP_BGM_TRANSITIONS.toSad;
+    if ((toMood === 'tense' || toMood === 'eerie') && toMood !== fromMood) return SP_BGM_TRANSITIONS.toTense;
+    return SP_BGM_TRANSITIONS.normal;
+  }
+
+  function pickBgmTrackForMood(mood, { skip = false } = {}) {
+    const all = (audioState.catalog?.bgmTracks || []).filter((t) => t && t.available);
+    if (!all.length) return null;
+    const pack = ttsState.config.bgmPack || 'modern';
+    const sup = Array.isArray(ttsState.config.bgmSupplementPacks) ? ttsState.config.bgmSupplementPacks : [];
+    const allowed = pack === 'all'
+      ? all
+      : all.filter((t) => !(t.packs && t.packs.length) || t.packs.some((p) => p === pack || sup.includes(p)));
+    const basePool = allowed.length ? allowed : all;
+    const near = SP_BGM_MOOD_FALLBACK[mood] || [];
+
+    const scored = basePool.map((t) => {
+      let s = 0;
+      const moods = Array.isArray(t.moods) ? t.moods : [];
+      if (moods.includes(mood)) s += 6;
+      else if (moods.some((m) => near.includes(m))) s += 2;
+      else if (!moods.length) s += 1;
+      if (t.source === 'custom') s += 1;
+      return { track: t, score: s };
+    });
+    const best = Math.max(...scored.map((x) => x.score));
+    let pool = scored.filter((x) => x.score >= Math.max(1, best - 1)).map((x) => x.track);
+    if (!pool.length) pool = basePool;
+
+    const curId = audioState.currentBgmTrack?.id || '';
+    if (!skip && curId && pool.some((t) => t.id === curId) && activeBgmSession) {
+      return audioState.currentBgmTrack;
+    }
+    const candidates = skip && pool.length > 1 ? pool.filter((t) => t.id !== curId) : pool;
+    let pick = candidates.find((t) => !audioState.playedBgmIds.includes(t.id));
+    if (!pick) {
+      audioState.playedBgmIds = audioState.playedBgmIds.filter((id) => !pool.some((t) => t.id === id));
+      pick = candidates[0] || pool[0];
+    }
+    if (pick) {
+      audioState.playedBgmIds = [...audioState.playedBgmIds.filter((id) => id !== pick.id), pick.id].slice(-24);
+    }
+    return pick || null;
+  }
+
+  function stopBgmNow(fadeSec = 1.0) {
+    activeBgmSeq += 1;
+    const cur = activeBgmSession;
+    activeBgmSession = null;
+    if (cur && typeof cur.stop === 'function') {
+      try { cur.stop(fadeSec); } catch { /* ignore */ }
+    }
+  }
+
+  async function applyBgmCue(rawCue, { skip = false } = {}) {
+    const clean = String(rawCue || '').trim();
+    if (!clean) return;
+    if (SP_BGM_SILENCE_WORDS.has(clean.toLowerCase())) {
+      audioState.currentBgmSilent = true;
+      audioState.currentBgmTrack = null;
+      stopBgmNow(SP_BGM_TRANSITIONS.silence.out);
+      renderTtsMiniPlayer();
+      return;
+    }
+    const mood = SP_BGM_MOOD_ALIASES[clean] || SP_BGM_MOOD_ALIASES[clean.toLowerCase()] || 'daily';
+    const prevMood = audioState.currentBgmMood;
+    audioState.currentBgmMood = mood;
+    audioState.currentBgmSilent = false;
+
+    if (!ttsState.config.bgmEnabled || !(Number(ttsState.config.bgmVolume ?? 0.45) > 0)) {
+      stopBgmNow(0.4);
+      renderTtsMiniPlayer();
+      return;
+    }
+    if (!audioState.catalogLoaded && state.bridgeWin) {
+      await refreshAudioCatalog({ silent: true });
+    }
+    const track = pickBgmTrackForMood(mood, { skip });
+    if (!track) {
+      renderTtsMiniPlayer();
+      return;
+    }
+    if (!skip && activeBgmSession && activeBgmSession.id === track.id) {
+      audioState.currentBgmTrack = track;
+      renderTtsMiniPlayer();
+      return;
+    }
+
+    const seq = ++activeBgmSeq;
+    const bus = await resumeRadioAudioBus();
+    if (!bus || seq !== activeBgmSeq) return;
+    const buf = await loadAudioBufferById(track.id);
+    if (!buf || seq !== activeBgmSeq || !ttsState.config.bgmEnabled || audioState.currentBgmSilent) return;
+
+    const tr = resolveBgmTransitionSec(prevMood, mood, false);
+    const oldSession = activeBgmSession;
+    if (oldSession && typeof oldSession.stop === 'function') {
+      try { oldSession.stop(tr.out); } catch { /* ignore */ }
+    }
+
+    const ctx = bus.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    const gain = ctx.createGain();
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(1, now + Math.max(0.15, tr.in));
+    src.connect(gain);
+    gain.connect(bus.bgm);
+    src.start();
+
+    activeBgmSession = {
+      id: track.id,
+      track,
+      stop(fadeSec = 1.0) {
+        const tNow = ctx.currentTime;
+        try {
+          gain.gain.cancelScheduledValues(tNow);
+          gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), tNow);
+          gain.gain.linearRampToValueAtTime(0.0001, tNow + Math.max(0.08, fadeSec));
+        } catch { /* ignore */ }
+        setTimeout(() => {
+          try { src.stop(); } catch { /* ignore */ }
+          try { src.disconnect(); gain.disconnect(); } catch { /* ignore */ }
+        }, Math.round(fadeSec * 1000) + 120);
+      },
+    };
+    audioState.currentBgmTrack = track;
+    renderTtsMiniPlayer();
+  }
+
+  function skipBgmTrackNow() {
+    const mood = audioState.currentBgmMood || 'daily';
+    if (!ttsState.config.bgmEnabled) {
+      saveTtsConfig({ bgmEnabled: true });
+    }
+    applyBgmCue(mood, { skip: true }).then(() => {
+      if (audioState.currentBgmTrack) {
+        showToast(`已切换：${audioState.currentBgmTrack.name}`);
+      } else {
+        showToast('暂无可切换的本地配乐');
+      }
+    });
+  }
+
+  function resetRadioSoundscapeOnStop({ keepAmbientAndBgm = false } = {}) {
+    clearTimeout(activeSfxTimer);
+    activeSfxTimer = null;
+    setVoiceDucking(false, { immediate: true });
+    if (!keepAmbientAndBgm) {
+      stopAmbientNow(0.9);
+      stopBgmNow(1.1);
+      audioState.currentAmbientLabel = '';
+      audioState.currentBgmTrack = null;
+    }
+  }
+
+  // =========================================================================
   // 单实例音频播放器 + Media Session + 预加载调度
   // =========================================================================
   function ensureTtsAudioElement() {
@@ -2528,12 +3721,14 @@
       try { ttsAudioEl.preservesPitch = true; } catch { /* ignore */ }
       ttsAudioEl.addEventListener('ended', () => {
         if (ttsState.status !== 'playing') return;
+        setVoiceDucking(false);
         if (ttsState.currentIndex + 1 < ttsState.segments.length) {
           playTtsSegmentAt(ttsState.currentIndex + 1, ttsState.sessionId);
         } else {
           const nextQueued = queuedAutoFloor;
           queuedAutoFloor = null;
-          stopTtsPlayback({ keepVisible: false, preserveQueue: true });
+          const keepMood = !nextQueued && ttsState.config.bgmAfterTurn === 'keep';
+          stopTtsPlayback({ keepVisible: false, preserveQueue: true, keepSoundscape: Boolean(nextQueued || keepMood) });
           if (nextQueued && ttsState.config.autoPlay) {
             startParagraphsTtsPlayback(nextQueued.fKey, nextQueued.paragraphs, nextQueued.floorEl || null, {
               isAuto: true,
@@ -2546,12 +3741,14 @@
       });
       ttsAudioEl.addEventListener('pause', () => {
         if (ttsState.status === 'playing' && !ttsAudioEl.ended) {
+          setVoiceDucking(false, { immediate: true });
           ttsState.status = 'paused';
           renderTtsMiniPlayer();
           syncTtsFloorButtons();
         }
       });
       ttsAudioEl.addEventListener('play', () => {
+        setVoiceDucking(true);
         if (ttsState.status === 'paused' || ttsState.status === 'loading') {
           ttsState.status = 'playing';
           renderTtsMiniPlayer();
@@ -2567,6 +3764,7 @@
   let ttsUnlockGen = 0;
 
   function unlockMobileAudio() {
+    resumeRadioAudioBus();
     const audio = ensureTtsAudioElement();
     try {
       audio.playbackRate = ttsState.config.speed || 1.0;
@@ -2618,13 +3816,14 @@
     }
   }
 
-  function stopTtsPlayback({ keepVisible = false, preserveQueue = false } = {}) {
+  function stopTtsPlayback({ keepVisible = false, preserveQueue = false, keepSoundscape = false } = {}) {
     if (!preserveQueue) queuedAutoFloor = null;
     if (ttsState.floorKey) {
       markFloorAutoHandled(ttsState.floorKey);
     }
     ttsState.sessionId += 1;
     ttsPrefetchTasks.clear();
+    resetRadioSoundscapeOnStop({ keepAmbientAndBgm: Boolean(keepSoundscape) });
     if (ttsAudioEl) {
       try { ttsAudioEl.pause(); } catch { /* ignore */ }
       try { ttsAudioEl.removeAttribute('src'); ttsAudioEl.load(); } catch { /* ignore */ }
@@ -2652,15 +3851,23 @@
   // 单路串行持续蓄水：启动后顺序把整楼所有剩余句段持续合成并缓存，直到整楼就绪或停止切楼
   function startContinuousTtsSynthesis(startIndex, sessionId, targetBuffer) {
     const total = ttsState.segments.length;
+    const spokenTotal = ttsState.segments.slice(startIndex).filter((s) => s && s.kind !== 'sfx' && s.kind !== 'cue').length;
     ttsState.readyCount = 0;
-    ttsState.readyTarget = Math.max(1, Math.min(total - startIndex, targetBuffer));
+    ttsState.readyTarget = Math.max(1, Math.min(Math.max(1, spokenTotal), targetBuffer));
     let startedPlayback = false;
+
+    if (spokenTotal === 0) {
+      startedPlayback = true;
+      playTtsSegmentAt(startIndex, sessionId);
+      return;
+    }
 
     (async () => {
       for (let i = startIndex; i < total; i += 1) {
         if (sessionId !== ttsState.sessionId) return;
         const seg = ttsState.segments[i];
         if (!seg) break;
+        if (seg.kind === 'sfx' || seg.kind === 'cue') continue;
         const slotKey = `${sessionId}:${i}`;
         try {
           let blob = ttsPrefetchTasks.get(slotKey);
@@ -2681,7 +3888,7 @@
           }
         } catch (err) {
           if (sessionId !== ttsState.sessionId) return;
-          if (!startedPlayback && i === startIndex) {
+          if (!startedPlayback && ttsState.readyCount === 0) {
             const msg = err?.message || '语音合成失败';
             ttsState.status = 'error';
             ttsState.errorText = msg;
@@ -2700,14 +3907,73 @@
     })();
   }
 
+  function replayPrecedingCues(targetIndex) {
+    let lastBgm = '';
+    let lastAmb = '';
+    for (let i = 0; i < targetIndex; i += 1) {
+      const s = ttsState.segments[i];
+      if (!s || s.kind !== 'cue') continue;
+      if (s.cueType === 'bgm') lastBgm = s.cueValue;
+      else if (s.cueType === 'ambient') lastAmb = s.cueValue;
+    }
+    if (lastBgm) applyBgmCue(lastBgm);
+    if (lastAmb) setAmbientByName(lastAmb);
+  }
+
   async function playTtsSegmentAt(index, sessionId) {
     if (sessionId !== ttsState.sessionId) return;
+    clearTimeout(activeSfxTimer);
+    activeSfxTimer = null;
     const seg = ttsState.segments[index];
     if (!seg) {
-      stopTtsPlayback();
+      const keepMood = ttsState.config.bgmAfterTurn === 'keep';
+      stopTtsPlayback({ keepVisible: false, keepSoundscape: keepMood });
+      showToast('本段朗读完成');
       return;
     }
     ttsState.currentIndex = index;
+
+    // 1. 状态切换节点（背景音乐 / 环境底噪）：后台触发，不阻塞朗读
+    if (seg.kind === 'cue') {
+      if (seg.cueType === 'bgm') applyBgmCue(seg.cueValue);
+      else if (seg.cueType === 'ambient') setAmbientByName(seg.cueValue);
+      if (index + 1 < ttsState.segments.length) {
+        playTtsSegmentAt(index + 1, sessionId);
+      } else {
+        const keepMood = ttsState.config.bgmAfterTurn === 'keep';
+        stopTtsPlayback({ keepVisible: false, keepSoundscape: keepMood });
+        showToast('本段朗读完成');
+      }
+      return;
+    }
+
+    // 2. 瞬时音效节点：按本地优先 + 实时合成兜底播放，自然衔接下一句
+    if (seg.kind === 'sfx') {
+      ttsState.status = 'playing';
+      ttsState.errorText = '';
+      renderTtsMiniPlayer();
+      syncTtsFloorButtons();
+      const sfxRes = await playSfxByName(seg.sfxName || seg.text);
+      if (sessionId !== ttsState.sessionId) return;
+      const waitMs = sfxRes.played ? Math.min(720, Math.max(240, Math.round((sfxRes.durationMs || 450) * 0.72))) : 0;
+      const advance = () => {
+        if (sessionId !== ttsState.sessionId) return;
+        if (index + 1 < ttsState.segments.length) {
+          playTtsSegmentAt(index + 1, sessionId);
+        } else {
+          const keepMood = ttsState.config.bgmAfterTurn === 'keep';
+          stopTtsPlayback({ keepVisible: false, keepSoundscape: keepMood });
+          showToast('本段朗读完成');
+        }
+      };
+      if (waitMs > 0) {
+        activeSfxTimer = setTimeout(advance, waitMs);
+      } else {
+        advance();
+      }
+      return;
+    }
+
     const slotKey = `${sessionId}:${index}`;
     const readyBlob = ttsPrefetchTasks.get(slotKey);
     if (!readyBlob) {
@@ -2727,11 +3993,15 @@
       }
       ttsPrefetchTasks.set(slotKey, blob);
       const audio = ensureTtsAudioElement();
+      attachVoiceElementToBus(audio);
+      await resumeRadioAudioBus();
+      const filterMode = seg.voiceFilter || (seg.isThought ? 'thought' : '');
+      applyVoiceChainForMode(filterMode);
       ttsUnlockGen += 1;
       revokeActiveBlobUrl();
       ttsActiveBlobUrl = URL.createObjectURL(blob);
       audio.muted = false;
-      audio.volume = seg.isThought ? 0.7 : 1.0;
+      audio.volume = voiceSourceNode ? 1.0 : (seg.isThought ? 0.7 : 1.0);
       audio.src = ttsActiveBlobUrl;
       audio.playbackRate = ttsState.config.speed || 1.0;
       try { audio.preservesPitch = true; } catch { /* ignore */ }
@@ -2749,6 +4019,7 @@
       }
       ttsAudioUnlocked = true;
       if (sessionId !== ttsState.sessionId) return;
+      setVoiceDucking(true);
       ttsState.status = 'playing';
       updateTtsMediaSession(seg);
       renderTtsMiniPlayer();
@@ -2776,15 +4047,20 @@
 
   function toggleTtsPlayPause() {
     if (ttsState.status === 'playing' && ttsAudioEl) {
+      clearTimeout(activeSfxTimer);
+      activeSfxTimer = null;
       ttsAudioEl.pause();
+      setVoiceDucking(false, { immediate: true });
       ttsState.status = 'paused';
       renderTtsMiniPlayer();
       syncTtsFloorButtons();
       return;
     }
     if (ttsState.status === 'paused' && ttsAudioEl && ttsAudioEl.src) {
+      resumeRadioAudioBus();
       ttsAudioEl.playbackRate = ttsState.config.speed || 1.0;
       ttsAudioEl.play().then(() => {
+        setVoiceDucking(true);
         ttsState.status = 'playing';
         renderTtsMiniPlayer();
         syncTtsFloorButtons();
@@ -2801,7 +4077,12 @@
 
   function stepTtsSegment(delta) {
     if (!ttsState.segments.length) return;
-    const nextIdx = Math.max(0, Math.min(ttsState.segments.length - 1, ttsState.currentIndex + delta));
+    let nextIdx = ttsState.currentIndex + delta;
+    while (nextIdx >= 0 && nextIdx < ttsState.segments.length && ttsState.segments[nextIdx]?.kind === 'cue') {
+      nextIdx += delta > 0 ? 1 : -1;
+    }
+    nextIdx = Math.max(0, Math.min(ttsState.segments.length - 1, nextIdx));
+    replayPrecedingCues(nextIdx);
     playTtsSegmentAt(nextIdx, ttsState.sessionId);
   }
 
@@ -3127,6 +4408,7 @@
       showFloorButton: showBtn,
       enabled: showBtn,
       hideSpeakerTags: ttsState.config.hideSpeakerTags !== false,
+      hideSoundTags: ttsState.config.hideSoundTags !== false,
       autoPlay: Boolean(ttsState.config.autoPlay),
       themeVars: {
         '--sp-tts-field': tk.field,
@@ -3291,7 +4573,7 @@
     broadcastTtsStateToSubframes();
     const floors = findAiFloorElements();
     for (const el of floors) {
-      processFloorSpeakerTags(el, ttsState.config.hideSpeakerTags !== false, ttsRawTextMap);
+      processFloorSpeakerTags(el, ttsState.config.hideSpeakerTags !== false, ttsRawTextMap, ttsState.config.hideSoundTags !== false);
     }
     trackTopFloorsForAutoPlay(floors);
     if (ttsState.config.showFloorButton === false) {
@@ -4448,12 +5730,30 @@
     const statusLabel = ttsState.status === 'loading'
       ? '合成中'
       : (ttsState.status === 'playing' ? '朗读中' : (ttsState.status === 'paused' ? '已暂停' : '异常'));
-    const speakerTag = seg?.kind === 'narration'
-      ? '旁白'
-      : `${seg?.speaker || '角色'}${seg?.isThought ? ' · 心声' : ''}`;
+    const speakerTag = seg?.kind === 'sfx'
+      ? `音效 · ${seg.sfxName || seg.text || ''}`
+      : (seg?.kind === 'cue'
+        ? `${seg.speaker || '配乐'} · ${seg.cueValue || ''}`
+        : (seg?.kind === 'narration'
+          ? '旁白'
+          : `${seg?.speaker || '角色'}${seg?.isThought ? ' · 心声' : ''}`));
     const previewLine = ttsState.status === 'error'
       ? (ttsState.errorText || '朗读失败，点击重试')
       : (seg?.text || '');
+    const cfgNow = ttsState.config;
+    const sfxOn = cfgNow.sfxEnabled !== false;
+    const bgmOn = cfgNow.bgmEnabled !== false;
+    const ambOn = cfgNow.ambientEnabled !== false;
+    const moodLbl = audioState.currentBgmMood ? (SP_BGM_MOOD_LABELS[audioState.currentBgmMood] || audioState.currentBgmMood) : '';
+    const bgmTitle = !bgmOn
+      ? '配乐已关'
+      : (audioState.currentBgmSilent
+        ? '留白无声'
+        : (audioState.currentBgmTrack?.name || (moodLbl ? `配乐 · ${moodLbl}` : '配乐待命')));
+    const bgmTailParts = [];
+    if (bgmOn && !audioState.currentBgmSilent && audioState.currentBgmTrack && moodLbl) bgmTailParts.push(moodLbl);
+    if (ambOn && audioState.currentAmbientLabel) bgmTailParts.push(audioState.currentAmbientLabel);
+    const bgmTail = bgmTailParts.length ? `· ${bgmTailParts.join(' · ')}` : '';
 
     const knownChars = Array.from(collectKnownCharacters().map.keys());
 
@@ -4465,18 +5765,25 @@
           ),
           h('div', { className: 'sp-tts-playlist-list' }, ttsState.segments.map((item, idx) => {
             const isCur = idx === ttsState.currentIndex;
-            const isEdit = idx === ttsState.editingSegIdx;
-            const roleLabel = item.kind === 'narration'
-              ? '旁白'
-              : `${item.speaker || '未指定'}${item.isThought ? ' · 心声' : ''}`;
+            const isNonSpoken = item.kind === 'sfx' || item.kind === 'cue';
+            const isEdit = !isNonSpoken && idx === ttsState.editingSegIdx;
+            const roleLabel = item.kind === 'sfx'
+              ? '音效'
+              : (item.kind === 'cue'
+                ? (item.cueType === 'bgm' ? '配乐' : '环境')
+                : (item.kind === 'narration'
+                  ? '旁白'
+                  : `${item.speaker || '未指定'}${item.isThought ? ' · 心声' : ''}`));
             return h('div', { className: `sp-tts-pl-row${isCur ? ' is-active' : ''}` },
               h('div', { className: 'sp-tts-pl-main' },
-                h('button', {
-                  type: 'button',
-                  className: 'sp-tts-pl-role',
-                  'data-mini-edit-seg': String(idx),
-                  title: '点击切换这一句的说话人或音色',
-                }, roleLabel),
+                isNonSpoken
+                  ? h('span', { className: 'sp-tts-pl-role' }, roleLabel)
+                  : h('button', {
+                      type: 'button',
+                      className: 'sp-tts-pl-role',
+                      'data-mini-edit-seg': String(idx),
+                      title: '点击切换这一句的说话人或音色',
+                    }, roleLabel),
                 h('button', {
                   type: 'button',
                   className: 'sp-tts-pl-text',
@@ -4511,6 +5818,27 @@
         ttsState.status === 'error'
           ? h('div', { className: 'sp-tts-mini-line is-error' }, previewLine)
           : null,
+        h('div', { className: 'sp-tts-audio-row' },
+          h('div', { className: 'sp-tts-audio-now', title: `${bgmTitle} ${bgmTail}`.trim() },
+            bgmTitle,
+            bgmTail ? h('span', null, bgmTail) : null,
+          ),
+          h('button', {
+            type: 'button',
+            className: `sp-tts-mbtn is-sm${sfxOn ? ' is-active' : ' is-muted'}`,
+            'data-mini-act': 'toggleSfx',
+          }, '音效'),
+          h('button', {
+            type: 'button',
+            className: `sp-tts-mbtn is-sm${bgmOn ? ' is-active' : ' is-muted'}`,
+            'data-mini-act': 'toggleBgm',
+          }, '配乐'),
+          h('button', {
+            type: 'button',
+            className: 'sp-tts-mbtn is-sm',
+            'data-mini-act': 'skipBgm',
+          }, '换一首'),
+        ),
         h('div', { className: 'sp-tts-mini-ops' },
           h('button', { type: 'button', className: 'sp-tts-mbtn', 'data-mini-act': 'prev', disabled: ttsState.currentIndex <= 0, title: '上一句' }, '‹'),
           h('button', { type: 'button', className: 'sp-tts-mbtn is-primary is-text', 'data-mini-act': 'toggle', title: ttsState.status === 'playing' ? '暂停' : '播放' },
@@ -4694,6 +6022,26 @@
         ? cfg.defaultNewSaveMarkupEnabled
         : Boolean(cfg.defaultNewSaveEnabled);
 
+      const soundCueOn = Boolean(cfg.soundCueEnabled);
+      const sfxOn = cfg.sfxEnabled !== false;
+      const ambOn = cfg.ambientEnabled !== false;
+      const bgmOn = cfg.bgmEnabled !== false;
+      const sfxPct = Math.round(Number(cfg.sfxVolume ?? 0.8) * 100);
+      const ambPct = Math.round(Number(cfg.ambientVolume ?? 0.4) * 100);
+      const bgmPct = Math.round(Number(cfg.bgmVolume ?? 0.45) * 100);
+      const counts = audioState.catalog?.counts || {};
+      const bgmReadyCount = Number(counts.defaultBgmAvailable || 0) + Number(counts.customBgmFiles || 0);
+      const catalogNote = state.bridgeWin
+        ? `音效 ${counts.sfxGroups || 0} · 环境 ${counts.ambientFiles || 0} · 配乐 ${bgmReadyCount}`
+        : '离线合成';
+      const trackSwitchRow = (swId, rangeId, label, checked, pct) =>
+        h('div', { className: `sp-track-item${checked ? ' is-on' : ''}` },
+          igsSwitchNode(swId, checked, label, checked ? `${pct}%` : '关'),
+          h('div', { className: 'sp-track-slider' },
+            h('input', { id: rangeId, type: 'range', className: 'sp-vol-range', min: 0, max: 100, value: pct }),
+          ),
+        );
+
       return h('div', { className: 'igs-settings-grid' },
         h('div', { className: 'igs-source-filter' },
           h('div', { className: 'igs-source-filter-head' },
@@ -4701,11 +6049,51 @@
             h('span', { className: 'igs-source-filter-note' }, readyText),
           ),
           igsSwitchNode('ttsMarkupEnabled', markupOn, '本存档开启台词标记'),
+          igsSwitchNode('ttsSoundCueEnabled', soundCueOn, '本存档开启声音与配乐标记'),
           h('div', { className: 'igs-stats-hero-actions' },
             h('button', { id: 'ttsPlayLatest', className: 'igs-settings-action is-active', type: 'button' }, '朗读当前回复'),
             ttsState.status !== 'idle'
               ? h('button', { id: 'ttsStopNow', className: 'igs-settings-action is-danger', type: 'button' }, '停止朗读')
               : h('button', { className: 'igs-settings-action', 'data-tts-jump': 'connect', type: 'button' }, cfg.apiKey ? '接口与密钥' : '去填 API Key'),
+          ),
+        ),
+        h('div', { className: 'igs-source-filter' },
+          h('div', { className: 'igs-source-filter-head' },
+            h('div', { className: 'igs-source-filter-title' }, '声音与配乐'),
+            h('span', { className: 'igs-source-filter-note' }, catalogNote),
+          ),
+          trackSwitchRow('ttsSfxEnabled', 'ttsSfxVol', '瞬时音效', sfxOn, sfxPct),
+          trackSwitchRow('ttsAmbientEnabled', 'ttsAmbientVol', '环境底噪', ambOn, ambPct),
+          trackSwitchRow('ttsBgmEnabled', 'ttsBgmVol', '背景音乐', bgmOn, bgmPct),
+          igsSwitchNode('ttsVoiceFilterEnabled', cfg.voiceFilterEnabled !== false, '心声与电话人声质感'),
+          igsSwitchNode('ttsHideSoundTags', cfg.hideSoundTags !== false, '隐藏正文声音标记'),
+          h('div', { className: 'igs-settings-field' },
+            h('span', null, '配乐风格'),
+            h('div', { className: 'igs-segmented is-full' },
+              [['modern', '现代'], ['ancient', '古风'], ['magic', '奇幻'], ['japanese', '和风'], ['all', '全部']].map(([val, lbl]) =>
+                h('button', {
+                  type: 'button',
+                  className: `igs-segmented-btn${(cfg.bgmPack || 'modern') === val ? ' is-active' : ''}`,
+                  'data-audio-pack': val,
+                }, lbl),
+              ),
+            ),
+          ),
+          h('div', { className: 'igs-settings-field' },
+            h('span', null, '播完后背景音乐'),
+            h('div', { className: 'igs-segmented is-full' },
+              [['fade', '随朗读淡出'], ['keep', '轻声保留']].map(([val, lbl]) =>
+                h('button', {
+                  type: 'button',
+                  className: `igs-segmented-btn${(cfg.bgmAfterTurn || 'fade') === val ? ' is-active' : ''}`,
+                  'data-audio-after': val,
+                }, lbl),
+              ),
+            ),
+          ),
+          h('div', { className: 'igs-stats-hero-actions' },
+            h('button', { id: 'ttsTestSfxBtn', className: 'igs-settings-action', type: 'button' }, '试听音效'),
+            h('button', { id: 'ttsRefreshAudioBtn', className: 'igs-settings-action', type: 'button' }, '刷新本地目录'),
           ),
         ),
         h('div', { className: 'igs-source-filter' },
@@ -5784,6 +7172,19 @@
         .sp-tts-mbtn:disabled { opacity:.38; cursor:default; }
         .sp-tts-mbtn.is-primary, .sp-tts-mbtn.is-active { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); }
         .sp-tts-mbtn.is-text { font-size:11px; padding:0 7px; }
+        .sp-tts-mbtn.is-sm { height:24px; min-width:24px; padding:0 7px; font-size:11px; }
+        .sp-tts-mbtn.is-muted { opacity:.48; }
+        .sp-tts-audio-row { display:flex; align-items:center; gap:6px; padding:5px 7px; border-radius:6px; background:var(--igs-settings-surface); min-width:0; }
+        .sp-tts-audio-now { flex:1; min-width:0; font-size:11.5px; color:var(--igs-settings-ink-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        .sp-tts-audio-now span { color:var(--igs-settings-ink-4); margin-left:4px; }
+        .sp-track-item { border-radius:6px; background:var(--igs-settings-field); overflow:hidden; transition:background-color .18s ease; }
+        .sp-track-item.is-on { background:var(--igs-settings-highlight); }
+        .sp-track-item .igs-switch { height:36px; background:transparent; border-radius:0; }
+        .sp-track-item .igs-switch:has(input:checked) { background:transparent; }
+        .sp-track-slider { padding:0 12px 10px 52px; display:flex; align-items:center; }
+        .sp-track-item:not(.is-on) .sp-track-slider { display:none; }
+        input[type="range"].sp-vol-range { -webkit-appearance:none; appearance:none; width:100%; height:4px; border-radius:999px; background:var(--igs-settings-line-strong); outline:none; cursor:pointer; }
+        input[type="range"].sp-vol-range::-webkit-slider-thumb { -webkit-appearance:none; appearance:none; width:13px; height:13px; border-radius:4px; background:var(--igs-settings-accent); }
         .sp-tts-playlist { max-height:42vh; display:flex; flex-direction:column; gap:6px; padding:10px; border:0; border-radius:10px; background:var(--igs-settings-shell-bg); color:var(--igs-settings-ink); }
         .sp-tts-playlist-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; font-weight:600; color:var(--igs-settings-ink); }
         .sp-tts-playlist-list { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; display:flex; flex-direction:column; gap:5px; }
@@ -6324,6 +7725,23 @@
           toggleAutoPlaySetting(!ttsState.config.autoPlay);
           return;
         }
+        if (act === 'toggleSfx') {
+          const nextOn = ttsState.config.sfxEnabled === false;
+          saveTtsConfig({ sfxEnabled: nextOn });
+          showToast(nextOn ? '已开启音效' : '已静音音效');
+          return;
+        }
+        if (act === 'toggleBgm') {
+          const nextOn = ttsState.config.bgmEnabled === false;
+          saveTtsConfig({ bgmEnabled: nextOn });
+          showToast(nextOn ? '已开启配乐' : '已关闭配乐');
+          return;
+        }
+        if (act === 'skipBgm') {
+          unlockMobileAudio();
+          skipBgmTrackNow();
+          return;
+        }
         if (act === 'playLatest') {
           toggleTtsPanel(false);
           requestLatestFloorPlayback();
@@ -6352,6 +7770,7 @@
           const idx = Number(btn.dataset.miniJump);
           if (Number.isInteger(idx) && ttsState.segments[idx]) {
             const sid = ++ttsState.sessionId;
+            replayPrecedingCues(idx);
             playTtsSegmentAt(idx, sid);
           }
           return;
@@ -6463,6 +7882,16 @@
           );
         }
       }
+      if (state.module === 'tts' && (el.id === 'ttsSfxVol' || el.id === 'ttsAmbientVol' || el.id === 'ttsBgmVol')) {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(el.value) || 0)));
+        const ratio = Number((pct / 100).toFixed(2));
+        if (el.id === 'ttsSfxVol') ttsState.config.sfxVolume = ratio;
+        else if (el.id === 'ttsAmbientVol') ttsState.config.ambientVolume = ratio;
+        else if (el.id === 'ttsBgmVol') ttsState.config.bgmVolume = ratio;
+        const noteEl = el.closest('.sp-track-item')?.querySelector('.igs-switch-note');
+        if (noteEl) noteEl.textContent = `${pct}%`;
+        retargetMixGains(0.08);
+      }
     });
     spBody.addEventListener('toggle', (e) => {
       const det = e.target;
@@ -6490,6 +7919,60 @@
           const on = Boolean(el.checked);
           saveTtsConfig({ markupEnabled: on, enabled: on });
           showToast(on ? '本存档已开启台词标记' : '本存档已关闭台词标记');
+          return;
+        }
+        if (el.id === 'ttsSoundCueEnabled') {
+          const on = Boolean(el.checked);
+          saveTtsConfig({ soundCueEnabled: on });
+          showToast(on ? '本存档已开启声音与配乐标记' : '本存档已关闭声音与配乐标记');
+          return;
+        }
+        if (el.id === 'ttsSfxEnabled') {
+          const on = Boolean(el.checked);
+          saveTtsConfig({ sfxEnabled: on });
+          renderDrawer();
+          showToast(on ? '已开启瞬时音效' : '已静音瞬时音效');
+          return;
+        }
+        if (el.id === 'ttsAmbientEnabled') {
+          const on = Boolean(el.checked);
+          saveTtsConfig({ ambientEnabled: on });
+          renderDrawer();
+          showToast(on ? '已开启环境底噪' : '已关闭环境底噪');
+          return;
+        }
+        if (el.id === 'ttsBgmEnabled') {
+          const on = Boolean(el.checked);
+          saveTtsConfig({ bgmEnabled: on });
+          renderDrawer();
+          showToast(on ? '已开启背景音乐' : '已关闭背景音乐');
+          return;
+        }
+        if (el.id === 'ttsSfxVol') {
+          const ratio = Number((Math.max(0, Math.min(100, Number(el.value) || 0)) / 100).toFixed(2));
+          saveTtsConfig({ sfxVolume: ratio });
+          return;
+        }
+        if (el.id === 'ttsAmbientVol') {
+          const ratio = Number((Math.max(0, Math.min(100, Number(el.value) || 0)) / 100).toFixed(2));
+          saveTtsConfig({ ambientVolume: ratio });
+          return;
+        }
+        if (el.id === 'ttsBgmVol') {
+          const ratio = Number((Math.max(0, Math.min(100, Number(el.value) || 0)) / 100).toFixed(2));
+          saveTtsConfig({ bgmVolume: ratio });
+          return;
+        }
+        if (el.id === 'ttsVoiceFilterEnabled') {
+          const on = Boolean(el.checked);
+          saveTtsConfig({ voiceFilterEnabled: on });
+          showToast(on ? '已开启人声质感' : '已关闭人声质感');
+          return;
+        }
+        if (el.id === 'ttsHideSoundTags') {
+          const hide = Boolean(el.checked);
+          saveTtsConfig({ hideSoundTags: hide });
+          showToast(hide ? '已隐藏正文声音标记' : '已显示正文声音标记');
           return;
         }
         if (el.id === 'ttsShowFloorButton') {
@@ -6621,6 +8104,35 @@
             return;
           }
           if (t.id === 'ttsStopNow') { stopTtsPlayback(); renderDrawer(); return; }
+          if (t.dataset.audioPack) {
+            const pack = t.dataset.audioPack;
+            saveTtsConfig({ bgmPack: pack });
+            renderDrawer();
+            if (ttsState.config.bgmEnabled && activeBgmSession) {
+              applyBgmCue(audioState.currentBgmMood || 'daily', { skip: true });
+            }
+            return;
+          }
+          if (t.dataset.audioAfter) {
+            saveTtsConfig({ bgmAfterTurn: t.dataset.audioAfter === 'keep' ? 'keep' : 'fade' });
+            renderDrawer();
+            return;
+          }
+          if (t.id === 'ttsTestSfxBtn') {
+            unlockMobileAudio();
+            playSfxByName('敲门').then((res) => {
+              showToast(res?.source === 'local' ? '试听本地音效：敲门' : (res?.played ? '试听合成音效：敲门' : '瞬时音效已静音'));
+            });
+            return;
+          }
+          if (t.id === 'ttsRefreshAudioBtn') {
+            if (!state.bridgeWin) {
+              showToast('请先打开一次故事月台侧栏');
+              return;
+            }
+            refreshAudioCatalog({ silent: false });
+            return;
+          }
           if (t.id === 'ttsSavePlayNums') {
             const val = parseFiniteNum(q('ttsMaxChars'), '自动断句字数', 30, 200);
             saveTtsConfig({ maxSegmentChars: val });
