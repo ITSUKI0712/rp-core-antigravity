@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.4.14
+// @version      0.4.15
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -3390,6 +3390,9 @@
 
   const state = {
     bridgeWin: null,
+    bridgeId: '',
+    bridgeStartedAt: 0,
+    bridgeLastSeenAt: 0,
     qrDockActive: false,
     qrDockWin: null,
     open: false,
@@ -3424,6 +3427,7 @@
 
   let reqSeq = 0;
   const pendingActions = new Map();
+  const bridgeHostReadySentAt = new WeakMap();
   let hostEl = null;
   let shadowRoot = null;
   let fabBtn = null;
@@ -3611,18 +3615,105 @@
     postToChildFrames(msg);
   }
 
-  function pingBridge() {
-    const msg = { type: 'story-platform-host-ready', version: '1.0.0' };
-    if (state.bridgeWin) {
-      try { state.bridgeWin.postMessage(msg, '*'); } catch { state.bridgeWin = null; }
+  function isBridgeWinAlive(win) {
+    if (!win || win === window || win === PAGE_WIN) return false;
+    try {
+      return !win.closed;
+    } catch {
+      return true;
+    }
+  }
+
+  function clearBridgeBinding() {
+    state.bridgeWin = null;
+    state.bridgeId = '';
+    state.bridgeStartedAt = 0;
+    state.bridgeLastSeenAt = 0;
+  }
+
+  function serializeStateSig(data) {
+    try {
+      return JSON.stringify(data);
+    } catch {
+      return String(Date.now());
+    }
+  }
+
+  function isDrawerEditingNow() {
+    const activeEl = shadowRoot?.activeElement;
+    return Boolean(state.editingOutfit || state.creatingOutfit || state.wardrobeSearchOpen)
+      || Boolean(activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName));
+  }
+
+  function shouldAcceptBridgeSource(src, msg = {}) {
+    if (!isBridgeWinAlive(src)) return false;
+    const curAlive = isBridgeWinAlive(state.bridgeWin);
+    if (!curAlive) return true;
+    if (src === state.bridgeWin) return true;
+
+    const inStartedAt = Number(msg?.startedAt || 0);
+    const inBridgeId = String(msg?.bridgeId || '').trim();
+    const curStartedAt = Number(state.bridgeStartedAt || 0);
+
+    if (inStartedAt > 0 && curStartedAt > 0) {
+      if (inStartedAt < curStartedAt) return false;
+      if (inStartedAt === curStartedAt && inBridgeId && state.bridgeId && inBridgeId !== state.bridgeId) {
+        return inBridgeId > state.bridgeId;
+      }
+      return true;
+    }
+    if (inStartedAt > 0 && curStartedAt === 0) return true;
+    if (inStartedAt === 0 && curStartedAt > 0) return false;
+
+    if (!state.data) return true;
+    if (Date.now() - (state.bridgeLastSeenAt || 0) > 15000) return true;
+    return false;
+  }
+
+  function bindBridgeSource(src, msg = {}) {
+    if (!isBridgeWinAlive(src)) return false;
+    const prevWin = state.bridgeWin;
+    const prevId = state.bridgeId;
+    state.bridgeWin = src;
+    const inStartedAt = Number(msg?.startedAt || 0);
+    const inBridgeId = String(msg?.bridgeId || '').trim();
+    if (inStartedAt > 0) state.bridgeStartedAt = inStartedAt;
+    else if (prevWin !== src) state.bridgeStartedAt = 0;
+    if (inBridgeId) state.bridgeId = inBridgeId;
+    else if (prevWin !== src) state.bridgeId = '';
+    state.bridgeLastSeenAt = Date.now();
+    return prevWin !== src || (Boolean(inBridgeId) && inBridgeId !== prevId);
+  }
+
+  function sendHostReadyOnce(targetWin, { force = false } = {}) {
+    if (!isBridgeWinAlive(targetWin)) return;
+    const now = Date.now();
+    const prevTs = bridgeHostReadySentAt.get(targetWin) || 0;
+    if (!force && now - prevTs < 3000) return;
+    bridgeHostReadySentAt.set(targetWin, now);
+    try {
+      targetWin.postMessage({ type: 'story-platform-host-ready', version: '1.2.0' }, '*');
+    } catch {
+      if (state.bridgeWin === targetWin) clearBridgeBinding();
+    }
+  }
+
+  function pingBridge({ broadcast = false } = {}) {
+    const msg = { type: 'story-platform-host-ready', version: '1.2.0' };
+    if (isBridgeWinAlive(state.bridgeWin)) {
+      sendHostReadyOnce(state.bridgeWin, { force: broadcast });
+      if (!broadcast) return;
+    } else if (state.bridgeWin) {
+      clearBridgeBinding();
     }
     postToChildFrames(msg);
   }
 
   function sendBridgeAction(action, payload = {}, timeoutMs = ACTION_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
-      if (!state.bridgeWin) {
-        pingBridge();
+      if (!isBridgeWinAlive(state.bridgeWin)) {
+        clearBridgeBinding();
+        pingBridge({ broadcast: true });
         return reject(new Error('请先打开一次故事月台侧栏'));
       }
       const requestId = `sp_${Date.now()}_${++reqSeq}`;
@@ -3636,7 +3727,7 @@
       } catch (err) {
         clearTimeout(timer);
         pendingActions.delete(requestId);
-        state.bridgeWin = null;
+        clearBridgeBinding();
         reject(err);
       }
     });
@@ -3947,14 +4038,25 @@
     }
     if (state.open) {
       requestCreamTheme();
-      pingBridge();
-      if (state.bridgeWin && !state.data) {
-        sendBridgeAction('getState', {}).then((d) => {
+      if (isBridgeWinAlive(state.bridgeWin)) {
+        renderDrawer();
+        sendBridgeAction('getState', { saveName: state.data?.activeSave || '' }).then((d) => {
+          const hadData = Boolean(state.data);
+          const nextSig = serializeStateSig(d);
+          const changed = nextSig !== state.lastSyncSig;
           state.data = d;
+          state.lastSyncSig = nextSig;
           if (d?.tts) applyDesktopTtsSnapshot(d.tts);
-          renderDrawer();
-        }).catch(() => renderDrawer());
+          if (state.open && (!hadData || (changed && !isDrawerEditingNow()))) renderDrawer();
+        }).catch(() => {
+          if (!isBridgeWinAlive(state.bridgeWin)) {
+            clearBridgeBinding();
+            pingBridge({ broadcast: true });
+          }
+        });
       } else {
+        clearBridgeBinding();
+        pingBridge({ broadcast: true });
         renderDrawer();
       }
     }
@@ -6718,8 +6820,9 @@
           return;
         }
         if (t.dataset.retry) {
-          pingBridge();
+          pingBridge({ broadcast: true });
           state.data = await sendBridgeAction('getState', {});
+          state.lastSyncSig = serializeStateSig(state.data);
           if (state.data?.tts) applyDesktopTtsSnapshot(state.data.tts);
           renderDrawer();
           return;
@@ -7112,20 +7215,27 @@
       return;
     }
     if (d.type === 'story-platform-bridge-hello') {
-      if (event.source && event.source !== window && event.source !== PAGE_WIN) state.bridgeWin = event.source;
-      try {
-        if (state.bridgeWin) {
-          state.bridgeWin.postMessage({ type: 'story-platform-host-ready', version: '1.1.0' }, '*');
-        }
-      } catch { /* ignore */ }
+      if (!shouldAcceptBridgeSource(event.source, d)) return;
+      const switched = bindBridgeSource(event.source, d);
+      if (switched || !state.data) {
+        sendHostReadyOnce(state.bridgeWin);
+      }
+      syncFabVisibility();
+      registerWithQrDock();
+      return;
+    }
+    if (d.type === 'story-platform-bridge-ack') {
+      if (!shouldAcceptBridgeSource(event.source, d)) return;
+      bindBridgeSource(event.source, d);
       syncFabVisibility();
       registerWithQrDock();
       return;
     }
     if (d.type === 'story-platform-sync') {
-      if (event.source && event.source !== window && event.source !== PAGE_WIN) state.bridgeWin = event.source;
+      if (!shouldAcceptBridgeSource(event.source, d)) return;
+      bindBridgeSource(event.source, d);
       const hadData = Boolean(state.data);
-      const nextSig = (() => { try { return JSON.stringify(d.state); } catch { return String(Date.now()); } })();
+      const nextSig = serializeStateSig(d.state);
       state.data = d.state;
       if (d.state?.tts) applyDesktopTtsSnapshot(d.state.tts);
       syncFabVisibility();
@@ -7133,8 +7243,7 @@
       if (ttsState.config.autoPlay && state.bridgeWin && !bridgeAutoBaselineReady) {
         pollBridgeLatestTurnForAutoPlay();
       }
-      const activeEl = shadowRoot?.activeElement;
-      const editingNow = Boolean(state.editingOutfit || state.creatingOutfit || state.wardrobeSearchOpen) || (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName));
+      const editingNow = isDrawerEditingNow();
       if (state.open && (!hadData || (nextSig !== state.lastSyncSig && !editingNow))) {
         state.lastSyncSig = nextSig;
         renderDrawer();
@@ -7183,6 +7292,9 @@
       return;
     }
     if (d.type === 'story-platform-action-result' && d.requestId) {
+      if (event.source && event.source === state.bridgeWin) {
+        state.bridgeLastSeenAt = Date.now();
+      }
       const p = pendingActions.get(d.requestId);
       if (!p) return;
       clearTimeout(p.timer);
