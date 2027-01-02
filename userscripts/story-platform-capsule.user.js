@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         故事月台
 // @namespace    agy-rp-story-platform-capsule
-// @version      0.5.0
+// @version      0.5.1
 // @description  在网页端打开故事月台，管理剧情 CG、角色外貌、衣柜与在线语音朗读。
 // @homepageURL  https://github.com/ITSUKI0712/rp-core-antigravity
 // @updateURL    https://raw.githubusercontent.com/ITSUKI0712/rp-core-antigravity/main/userscripts/story-platform-capsule.user.js
@@ -4696,6 +4696,8 @@
     openFolds: { cg: true, nsfwCg: false, waitCg: false },
     lastSyncSig: '',
     imgCache: new Map(),
+    originalCache: new Map(),
+    lightboxCgId: '',
     tokens: { ...CREAM_THEMES.sage },
   };
 
@@ -6853,6 +6855,7 @@
                 h('img', { 'data-g-thumb': g.id, alt: g.analysis || 'CG' }),
                 h('div', { className: 'igs-image-cg-title' }, g.analysis || '剧情画面'),
                 h('div', { className: 'igs-image-cg-ops' },
+                  h('button', { className: 'is-primary-soft', 'data-g-orig': g.id, type: 'button' }, '原图'),
                   h('button', { 'data-g-reroll': g.id, type: 'button' }, '重画'),
                   h('button', { className: 'is-danger', 'data-g-del': g.id, type: 'button' }, '删除'),
                 ),
@@ -6883,6 +6886,169 @@
           : h('div', { className: 'igs-source-filter-note' }, '暂无日志'),
       ),
     );
+  }
+
+  function formatImgBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(n / 1024))} KB`;
+  }
+
+  function isIosMobileEnv() {
+    const ua = String(navigator.userAgent || '');
+    return /iP(hone|ad|od)/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  }
+
+  function dataUrlToBlobSafe(dataUrl) {
+    const m = /^data:([^;,]+);base64,(.+)$/i.exec(String(dataUrl || ''));
+    if (!m) return null;
+    try {
+      const bin = atob(m[2]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: m[1] || 'image/png' });
+    } catch {
+      return null;
+    }
+  }
+
+  function triggerTopImageDownload(dataUrl, fileName) {
+    try {
+      const blob = dataUrlToBlobSafe(dataUrl);
+      if (!blob) return false;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = String(fileName || 'story-cg.png').trim() || 'story-cg.png';
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 15000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function getCachedOriginalEntry(cgId) {
+    if (!cgId || !state.originalCache.has(cgId)) return null;
+    const val = state.originalCache.get(cgId);
+    state.originalCache.delete(cgId);
+    state.originalCache.set(cgId, val);
+    return val;
+  }
+
+  function setCachedOriginalEntry(cgId, entry) {
+    if (!cgId || !entry?.dataUrl) return;
+    if (state.originalCache.has(cgId)) state.originalCache.delete(cgId);
+    state.originalCache.set(cgId, entry);
+    while (state.originalCache.size > 6) {
+      const oldest = state.originalCache.keys().next().value;
+      if (oldest === undefined) break;
+      state.originalCache.delete(oldest);
+    }
+  }
+
+  async function fetchDrawerOriginalCg(cgId) {
+    const cached = getCachedOriginalEntry(cgId);
+    if (cached) return { ok: true, entry: cached };
+    const saveName = state.data?.activeSave || '';
+    const item = (state.data?.gallery || []).find((x) => x.id === cgId) || null;
+    const res = await sendBridgeAction('getImage', {
+      saveName,
+      cgId,
+      filePath: item?.pngPath || item?.previewPath || '',
+      original: true,
+    }, 60000);
+    if (!res?.ok || !res.dataUrl) {
+      return { ok: false, error: res?.error || '未能读取原图' };
+    }
+    const entry = {
+      dataUrl: res.dataUrl,
+      fileName: res.fileName || `${cgId || 'story-cg'}.png`,
+      bytes: Number(res.bytes || 0),
+    };
+    setCachedOriginalEntry(cgId, entry);
+    return { ok: true, entry };
+  }
+
+  async function downloadDrawerOriginalCg(cgId, btnEl = null, opts = {}) {
+    const prevText = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '读取中…';
+    }
+    try {
+      const loaded = await fetchDrawerOriginalCg(cgId);
+      if (!loaded.ok) {
+        showToast(loaded.error);
+        if (btnEl) btnEl.textContent = prevText;
+        return null;
+      }
+      const { entry } = loaded;
+      if (opts.updateLightboxImg && state.lightboxCgId === cgId) {
+        const lbImg = shadowRoot?.getElementById('spCgLightboxImg');
+        if (lbImg) lbImg.src = entry.dataUrl;
+      }
+      if (btnEl) btnEl.textContent = opts.loadedLabel || '已存';
+      triggerTopImageDownload(entry.dataUrl, entry.fileName);
+      const sz = formatImgBytes(entry.bytes);
+      if (isIosMobileEnv()) {
+        showToast(`已载入原图${sz ? `（${sz}）` : ''}，点图放大可长按存相册`);
+      } else {
+        showToast(`已开始保存原图${sz ? `（${sz}）` : ''}`);
+      }
+      return entry;
+    } catch (err) {
+      showToast(err?.message || '读取原图失败');
+      if (btnEl) btnEl.textContent = prevText;
+      return null;
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  function closeDrawerCgLightbox() {
+    state.lightboxCgId = '';
+    const mask = shadowRoot?.getElementById('spCgLightboxMask');
+    if (mask) mask.hidden = true;
+  }
+
+  async function openDrawerCgLightbox(cgId) {
+    const g = (state.data?.gallery || []).find((x) => x.id === cgId);
+    if (!g || !shadowRoot) return;
+    state.lightboxCgId = cgId;
+    const mask = shadowRoot.getElementById('spCgLightboxMask');
+    const imgEl = shadowRoot.getElementById('spCgLightboxImg');
+    const titleEl = shadowRoot.getElementById('spCgLightboxTitle');
+    const saveBtn = shadowRoot.getElementById('spCgLightboxSave');
+    if (!mask || !imgEl) return;
+    if (titleEl) titleEl.textContent = g.analysis || '剧情画面';
+    const cachedOrig = getCachedOriginalEntry(cgId);
+    imgEl.src = cachedOrig?.dataUrl || state.imgCache.get(cgId) || '';
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = cachedOrig ? '已载原图' : '下载原图';
+    }
+    mask.hidden = false;
+    if (!cachedOrig) {
+      if (saveBtn) saveBtn.textContent = '载入原图中…';
+      try {
+        const loaded = await fetchDrawerOriginalCg(cgId);
+        if (state.lightboxCgId !== cgId) return;
+        if (loaded.ok) {
+          imgEl.src = loaded.entry.dataUrl;
+          if (saveBtn) saveBtn.textContent = '下载原图';
+        } else if (saveBtn) {
+          saveBtn.textContent = '下载原图';
+        }
+      } catch {
+        if (saveBtn && state.lightboxCgId === cgId) saveBtn.textContent = '下载原图';
+      }
+    }
   }
 
   async function hydrateDrawerThumbs() {
@@ -7041,12 +7207,20 @@
         .igs-inline-editor .igs-settings-field input:focus, .igs-inline-editor .igs-settings-field select:focus, .igs-inline-editor .igs-settings-field textarea:focus { background:var(--igs-settings-raised); }
         .igs-inline-editor .igs-switch:has(input:checked) { background:var(--igs-settings-highlight); }
         .igs-image-cg-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-        .igs-image-cg-tile { display:flex; flex-direction:column; gap:5px; font-size:11.5px; }
-        .igs-image-cg-tile img { width:100%; aspect-ratio:16/10; object-fit:cover; border:0; border-radius:4px; background:var(--igs-settings-paper); }
+        .igs-image-cg-tile { display:flex; flex-direction:column; gap:5px; font-size:11.5px; min-width:0; }
+        .igs-image-cg-tile img { width:100%; aspect-ratio:16/10; object-fit:cover; border:0; border-radius:8px; background:var(--igs-settings-paper); cursor:zoom-in; }
         .igs-image-cg-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--igs-settings-ink-2); }
-        .igs-image-cg-ops { display:flex; gap:5px; }
-        .igs-image-cg-ops > button { height:26px; padding:0 8px; border:0; border-radius:4px; background:var(--igs-settings-paper); color:var(--igs-settings-ink-2); font:inherit; font-size:11px; cursor:pointer; }
+        .igs-image-cg-ops { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:4px; }
+        .igs-image-cg-ops > button { height:26px; padding:0 4px; border:0; border-radius:999px; background:var(--igs-settings-paper); color:var(--igs-settings-ink-2); font:inherit; font-size:11px; white-space:nowrap; cursor:pointer; }
+        .igs-image-cg-ops > button.is-primary-soft { background:var(--igs-settings-highlight); color:var(--igs-settings-accent); font-weight:500; }
         .igs-image-cg-ops > button.is-danger { color:var(--igs-settings-danger); }
+        .sp-cg-lb-mask { position:fixed; inset:0; z-index:2147483150; background:rgba(16,18,22,.88); display:flex; align-items:center; justify-content:center; padding:16px; }
+        .sp-cg-lb-box { width:min(520px, 100%); max-height:92vh; display:flex; flex-direction:column; align-items:center; gap:10px; overflow:auto; }
+        .sp-cg-lb-img { width:100%; max-height:68vh; object-fit:contain; border:0; border-radius:12px; background:rgba(255,255,255,.04); }
+        .sp-cg-lb-title { color:#ECEFF4; font-size:12.5px; text-align:center; }
+        .sp-cg-lb-ops { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
+        .sp-cg-lb-btn { border:0; height:32px; padding:0 14px; border-radius:999px; background:rgba(255,255,255,.14); color:#F8FAFC; font:inherit; font-size:12px; font-weight:500; cursor:pointer; }
+        .sp-cg-lb-btn.is-primary { background:var(--igs-settings-accent); color:var(--igs-settings-on-accent); }
         .igs-image-log-list { display:flex; flex-direction:column; gap:3px; max-height:280px; overflow:auto; padding:8px; border:0; border-radius:6px; background:var(--igs-settings-field); font-family:ui-monospace,Consolas,monospace; font-size:11.5px; }
         .igs-image-log-item { padding:4px 6px; color:var(--igs-settings-ink-2); }
         .igs-image-log-time { font-size:10.5px; color:var(--igs-settings-ink-4); }
@@ -7361,6 +7535,16 @@
       ),
     );
 
+    const cgLightboxMask = h('div', { id: 'spCgLightboxMask', className: 'sp-cg-lb-mask', hidden: true },
+      h('div', { className: 'sp-cg-lb-box' },
+        h('img', { id: 'spCgLightboxImg', className: 'sp-cg-lb-img', alt: '剧情原图' }),
+        h('div', { id: 'spCgLightboxTitle', className: 'sp-cg-lb-title' }, ''),
+        h('div', { className: 'sp-cg-lb-ops' },
+          h('button', { id: 'spCgLightboxSave', className: 'sp-cg-lb-btn is-primary', type: 'button' }, '下载原图'),
+          h('button', { id: 'spCgLightboxClose', className: 'sp-cg-lb-btn', type: 'button' }, '关闭'),
+        ),
+      ),
+    );
     const fileInput = h('input', { id: 'spFile', type: 'file', accept: '.json,application/json', hidden: true });
     const ttsMiniHost = h('div', { id: 'spTtsMiniHost', className: 'sp-tts-mini-host', hidden: true });
     const toastNode = h('div', { id: 'spToast', className: 'sp-toast', hidden: true });
@@ -7370,6 +7554,7 @@
     shadowRoot.appendChild(ttsFabNode);
     shadowRoot.appendChild(ttsMiniHost);
     shadowRoot.appendChild(backdropNode);
+    shadowRoot.appendChild(cgLightboxMask);
     shadowRoot.appendChild(fileInput);
     shadowRoot.appendChild(toastNode);
 
@@ -8086,7 +8271,25 @@
       e.target.value = '';
     });
 
+    shadowRoot.getElementById('spCgLightboxMask').addEventListener('click', (e) => {
+      if (e.target.id === 'spCgLightboxMask' || e.target.id === 'spCgLightboxClose') {
+        closeDrawerCgLightbox();
+        return;
+      }
+      if (e.target.id === 'spCgLightboxSave' && state.lightboxCgId) {
+        downloadDrawerOriginalCg(state.lightboxCgId, e.target, {
+          updateLightboxImg: true,
+          loadedLabel: '已存原图',
+        });
+      }
+    });
+
     spBody.addEventListener('click', async (e) => {
+      const thumbImg = e.target.closest('img[data-g-thumb]');
+      if (thumbImg) {
+        openDrawerCgLightbox(thumbImg.getAttribute('data-g-thumb'));
+        return;
+      }
       const t = e.target.closest('button');
       if (!t) return;
       const saveName = state.data?.activeSave || '';
@@ -8648,6 +8851,10 @@
           showToast(t.dataset.candAdopt ? '已收入衣柜' : '已忽略');
           return;
         }
+        if (t.dataset.gOrig) {
+          await downloadDrawerOriginalCg(t.dataset.gOrig, t, { loadedLabel: '已存' });
+          return;
+        }
         if (t.dataset.gReroll) {
           const g = (state.data?.gallery || []).find((x) => x.id === t.dataset.gReroll);
           if (!g?.imageBlock) return;
@@ -8670,7 +8877,10 @@
           return;
         }
         if (t.dataset.gDel) {
-          state.data = await sendBridgeAction('deleteCg', { saveName, cgId: t.dataset.gDel });
+          const delId = t.dataset.gDel;
+          state.data = await sendBridgeAction('deleteCg', { saveName, cgId: delId });
+          state.imgCache.delete(delId);
+          state.originalCache.delete(delId);
           renderDrawer();
           showToast('已删除 CG');
           return;
@@ -8713,6 +8923,15 @@
       if (d.action === 'open') toggleTtsPanel(true);
       else if (d.action === 'close') toggleTtsPanel(false);
       else toggleTtsPanel();
+      return;
+    }
+    if (d.type === 'story-platform-download-image' && d.dataUrl) {
+      const ok = triggerTopImageDownload(d.dataUrl, d.fileName || 'story-cg.png');
+      if (d.reqId && event.source) {
+        try {
+          event.source.postMessage({ type: 'story-platform-download-image-ack', reqId: d.reqId, ok }, '*');
+        } catch { /* ignore */ }
+      }
       return;
     }
     if (d.type === 'story-platform-inline-viewport-request' || (d.type === 'agy-cream-theme-request' && d.app === 'story-platform-inline')) {
